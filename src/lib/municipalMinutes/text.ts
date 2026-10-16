@@ -27,6 +27,30 @@ export function foldLine(text: string): string {
     return foldText(text).replace(/\s+/g, " ").trim();
 }
 
+/** The Cyrillic letters that print as a Greek letter, each with its Greek letter. */
+const CYRILLIC_TO_GREEK: Record<string, string> = {
+    А: "Α", В: "Β", Г: "Γ", Е: "Ε", Н: "Η", І: "Ι", К: "Κ", М: "Μ", О: "Ο", П: "Π", Р: "Ρ", Т: "Τ", Ф: "Φ", Х: "Χ",
+    а: "α", е: "ε", і: "ι", к: "κ", о: "ο", р: "ρ", х: "χ",
+};
+const GREEK_LETTER = /\p{Script=Greek}/u;
+const FOREIGN_LETTER = /[\p{Script=Latin}\p{Script=Cyrillic}]/u;
+
+/**
+ * The text with each Greek word that holds a Latin or a Cyrillic look-alike
+ * letter written in Greek letters only: «ΒIΟΠΑ» with a Latin «I», «Поλεοδομικών»
+ * with a Cyrillic «П» and «о». The print of the two words is the same, so the
+ * secretary does not see the difference, and a search for the word does not
+ * find it. A word in another script («Optimum», the «e» of «e-ΕΦΚΑ») and a word
+ * with a letter that has no Greek look-alike stay as they are.
+ */
+export function restoreGreekLetters(text: string): string {
+    return text.replace(/\p{L}+/gu, word => {
+        if (!GREEK_LETTER.test(word) || !FOREIGN_LETTER.test(word)) return word;
+        const restored = foldGreekHomoglyphs(word.replace(/\p{Script=Cyrillic}/gu, letter => CYRILLIC_TO_GREEK[letter] ?? letter));
+        return FOREIGN_LETTER.test(restored) ? word : restored;
+    });
+}
+
 const NUMBER_WORDS: Record<string, string> = {
     μηδεν: "0", ενα: "1", ενασ: "1", μια: "1", δυο: "2", τρια: "3", τρεισ: "3", τεσσερα: "4", τεσσερισ: "4",
     πεντε: "5", εξι: "6", εφτα: "7", επτα: "7", οχτω: "8", οκτω: "8", εννεα: "9", εννια: "9", δεκα: "10",
@@ -39,14 +63,14 @@ const NUMBER_WORDS: Record<string, string> = {
 
 /**
  * Spellings that are both correct and that a secretary and a transcriber pick
- * differently: the honorific and its abbreviation («κύριος», «κ.»), the
+ * differently: the honorific and its abbreviation («κύριος», «κ.», «κυρίας», «κας»), the
  * elided forms («κι», «απ'», «μένα») and the movable final ν («τον», «το»).
  * Each maps to one form so that the aligner pairs them and none of them is
  * ever a correction.
  */
 const VARIANTS: Record<string, string> = {
     κυριοσ: "κ", κυριε: "κ", κυριου: "κ", κυριο: "κ", κκ: "κ", κυριοι: "κ", κυριων: "κ", κυριουσ: "κ",
-    κυρια: "κα", κυριασ: "κα", κυριεσ: "κα",
+    κυρια: "κα", κυριασ: "κα", κυριεσ: "κα", κασ: "κα",
     κι: "και", απ: "απο", μενα: "εμενα", σενα: "εσενα", σ: "σε", μ: "με", τ: "το", ειν: "ειναι",
     τον: "το", την: "τη", στον: "στο", στην: "στη", εναν: "ενα", δεν: "δε", μην: "μη", σαν: "σα", αυτην: "αυτη",
 };
@@ -73,14 +97,29 @@ export type Token = {
     norm: string;
     /** Position in the whitespace split of the text, punctuation-only pieces included, for writing the text back. */
     index: number;
+    /**
+     * The punctuation-only pieces that were left out between the token before
+     * and this one, joined; absent when there are none. A document can print a
+     * full stop apart from its word («ψηφίζουμε . Διευκρινίσεις»), and it ends
+     * the sentence all the same.
+     */
+    skipped?: string;
 };
 
 export function tokenize(text: string): Token[] {
     const tokens: Token[] = [];
     let index = 0;
+    let skipped = "";
     for (const match of text.matchAll(/\S+/g)) {
         const norm = normalizeToken(match[0]);
-        if (norm) tokens.push({ text: match[0], norm, index });
+        if (norm) {
+            const token: Token = { text: match[0], norm, index };
+            if (skipped) token.skipped = skipped;
+            tokens.push(token);
+            skipped = "";
+        } else {
+            skipped += match[0];
+        }
         index++;
     }
     return tokens;

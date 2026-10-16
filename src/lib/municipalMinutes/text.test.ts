@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { foldLine, foldedWithOffsets, levenshtein, normalizeToken, phoneticKey, tokenize } from "./text.js";
+import { foldLine, foldedWithOffsets, levenshtein, normalizeToken, phoneticKey, restoreGreekLetters, tokenize } from "./text.js";
 
 describe("normalizeToken", () => {
     it("folds case, accents, final sigma and Latin homoglyphs", () => {
@@ -26,11 +26,28 @@ describe("normalizeToken", () => {
     });
 });
 
+describe("restoreGreekLetters", () => {
+    it("writes a Latin or a Cyrillic look-alike letter of a Greek word as its Greek letter", () => {
+        // Latin «I», «o» and «B»; Cyrillic «П» and «о».
+        expect(restoreGreekLetters("ΒIΠΑ, ΒIΟΠΑ, τoυ ΦΕΚ/B΄")).toBe("ΒΙΠΑ, ΒΙΟΠΑ, του ΦΕΚ/B΄");
+        expect(restoreGreekLetters("Поλεοδομικών")).toBe("Πολεοδομικών");
+    });
+
+    it("leaves a word of another script, and a Greek word with a letter that has no look-alike", () => {
+        for (const text of ["Optimum P.D.C. A.E.", "e-ΕΦΚΑ", "TV", "ΔΕΗcom", "Γεια σας"]) expect(restoreGreekLetters(text)).toBe(text);
+    });
+});
+
 describe("tokenize", () => {
     it("keeps the position of each word in the whitespace split and skips punctuation-only pieces", () => {
         const tokens = tokenize("Ωραία – ευχαριστώ, κύριε Πρόεδρε.");
         expect(tokens.map(t => t.index)).toEqual([0, 2, 3, 4]);
         expect(tokens.map(t => t.text)).toEqual(["Ωραία", "ευχαριστώ,", "κύριε", "Πρόεδρε."]);
+    });
+
+    it("keeps the punctuation-only pieces it skips on the word after them", () => {
+        const tokens = tokenize("ψηφίζουμε » . Διευκρινίσεις θα");
+        expect(tokens.map(t => t.skipped)).toEqual([undefined, "».", undefined]);
     });
 });
 
