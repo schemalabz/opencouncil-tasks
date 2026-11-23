@@ -185,7 +185,8 @@ export const summarize: Task<SummarizeRequest, SummarizeResult> = async (request
     console.log(`✅ Descriptions and importance written for ${descriptions.written.size} discussed subjects`);
     logUsage('Phase 2.5 tokens', descriptions.usage);
 
-    // Detailed subject logging
+    // One block per subject with its shape. The texts themselves are in the result
+    // and in the run's archive, so the log gives only their sizes.
     console.log('');
     console.log('═══════════════════════════════════════════════════════════');
     console.log('📋 FINAL SUBJECTS DETAIL');
@@ -200,8 +201,7 @@ export const summarize: Task<SummarizeRequest, SummarizeResult> = async (request
         console.log(`   Topic: ${subject.topicLabel || 'none'}`);
         console.log(`   Location: ${subject.location?.text || 'none'}`);
 
-        console.log(`\n   📝 Description (${subject.description.length} chars):`);
-        console.log(`   ${subject.description}`);
+        console.log(`   Description: ${subject.description.length} chars`);
 
         // Count utterances per party for this subject
         const subjectUtteranceIds = new Set(
@@ -231,8 +231,7 @@ export const summarize: Task<SummarizeRequest, SummarizeResult> = async (request
         if (subject.speakerContributions.length > 0) {
             console.log(`\n   💬 Speaker Contributions (${subject.speakerContributions.length}):`);
             subject.speakerContributions.forEach((contrib, cIdx) => {
-                console.log(`      ${cIdx + 1}. Speaker ${contrib.speakerId}:`);
-                console.log(`         ${contrib.text}`);
+                console.log(`      ${cIdx + 1}. Speaker ${contrib.speakerId}: ${contrib.text.length} chars`);
             });
         } else {
             console.log(`\n   💬 No speaker contributions`);

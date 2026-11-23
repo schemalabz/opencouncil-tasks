@@ -139,7 +139,7 @@ export class DiarizationManager {
             const { segment, gap } = this.findNearestSegment(utterance.start, utterance.end);
             this.nearestFallbackCount++;
             this.totalDrift += gap;
-            console.log(`Warning: No covering speaker for utterance "${utterance.text}" (${formatTime(utterance.start)}-${formatTime(utterance.end)}), assigning nearest segment (speaker ${segment.speaker}, ${gap.toFixed(2)}s away)`);
+            console.log(`Warning: No covering speaker for utterance "${utterance.text.slice(0, 40)}" (${formatTime(utterance.start)}-${formatTime(utterance.end)}), assigning nearest segment (speaker ${segment.speaker}, ${gap.toFixed(2)}s away)`);
             return {
                 speaker: this.speakerMap.get(segment.speaker)!,
                 drift: gap

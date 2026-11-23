@@ -14,7 +14,7 @@ vi.mock('../../lib/ai.js', () => {
         addUsage: vi.fn((a) => a),
         NO_USAGE,
         classifyTransientError: vi.fn(() => null),
-        logToFile: vi.fn(async () => undefined),
+        logDiagnostic: vi.fn(),
     };
 });
 

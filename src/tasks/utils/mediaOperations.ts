@@ -665,8 +665,8 @@ export const getFileParts = async (
                 // Keep filter script file on failure for debugging
                 console.error(`FFmpeg process failed with code ${code}`);
                 console.error(`🔍 Filter script preserved for debugging: ${filterScriptPath}`);
-                console.error(`FFmpeg stdout: ${stdoutData}`);
-                console.error(`FFmpeg stderr: ${stderrData}`);
+                console.error(`FFmpeg stdout (last 500 chars): ${stdoutData.slice(-500)}`);
+                console.error(`FFmpeg stderr (last 2000 chars): ${stderrData.slice(-2000)}`);
                 reject(new Error(`FFmpeg process exited with code ${code}`));
             }
         });
