@@ -1,5 +1,6 @@
 import mammoth from "mammoth";
 import { assertFetchableUrl } from "./fetchableUrl.js";
+import { loggableUrl } from "../tasks/utils/mediaSource.js";
 
 /**
  * Agenda documents arrive as whatever the municipality published. Claude's
@@ -198,17 +199,17 @@ const downloadBounded = async (url: string, maxBytes: number): Promise<Buffer> =
     assertFetchableUrl(url, 'agendaUrl');
     const response = await fetch(url);
     if (!response.ok) {
-        throw new Error(`Failed to download document from ${url}: ${response.status} ${response.statusText}`);
+        throw new Error(`Failed to download document from ${loggableUrl(url)}: ${response.status} ${response.statusText}`);
     }
 
     const declaredLength = Number(response.headers.get('content-length'));
     if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
         await response.body?.cancel();
-        throw new Error(`Document at ${url} is too large: declares ${declaredLength} bytes, over the ${maxBytes / 1024 / 1024}MB limit`);
+        throw new Error(`Document at ${loggableUrl(url)} is too large: declares ${declaredLength} bytes, over the ${maxBytes / 1024 / 1024}MB limit`);
     }
 
     if (!response.body) {
-        throw new Error(`Failed to download document from ${url}: empty response body`);
+        throw new Error(`Failed to download document from ${loggableUrl(url)}: empty response body`);
     }
 
     // content-length is advisory (absent on chunked responses, and a server may
@@ -222,7 +223,7 @@ const downloadBounded = async (url: string, maxBytes: number): Promise<Buffer> =
         total += value.length;
         if (total > maxBytes) {
             await reader.cancel();
-            throw new Error(`Document at ${url} is too large: exceeds the ${maxBytes / 1024 / 1024}MB limit`);
+            throw new Error(`Document at ${loggableUrl(url)} is too large: exceeds the ${maxBytes / 1024 / 1024}MB limit`);
         }
         chunks.push(value);
     }
@@ -239,7 +240,7 @@ export type AgendaDocument =
     | { kind: 'html'; html: string };
 
 export const fetchAgendaDocument = async (url: string): Promise<AgendaDocument> => {
-    console.log(`   Downloading ${url}`);
+    console.log(`   Downloading ${loggableUrl(url)}`);
     const bytes = await downloadBounded(url, MAX_DOCUMENT_BYTES);
     const format = detectDocumentFormat(bytes);
     console.log(`   Downloaded ${Math.round(bytes.length / 1024)}KB (detected format: ${format})`);
@@ -255,8 +256,8 @@ export const fetchAgendaDocument = async (url: string): Promise<AgendaDocument> 
     }
 
     if (format === 'doc') {
-        throw new Error(`Unsupported document format at ${url}: legacy Word (.doc). Please provide a PDF or .docx file.`);
+        throw new Error(`Unsupported document format at ${loggableUrl(url)}: legacy Word (.doc). Please provide a PDF or .docx file.`);
     }
 
-    throw new Error(`Unsupported document format at ${url}: expected a PDF or .docx file.`);
+    throw new Error(`Unsupported document format at ${loggableUrl(url)}: expected a PDF or .docx file.`);
 };

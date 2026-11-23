@@ -3,6 +3,7 @@ import { abortableSleep, getTaskControl, throwIfCancelled } from './taskControl.
 import { fetch, Agent, FormData } from "undici";
 import { CityLanguage, Transcript, Utterance, Word } from "../types.js";
 import { cityLanguageForScribeCode, getLanguageConfig } from "./language.js";
+import { errorMessage } from "./errorMessage.js";
 
 dotenv.config();
 
@@ -251,7 +252,7 @@ class ScribeTranscriber {
             const transcript = await this.transcribeSegment(request.audioUrl, request.label, request.languageCode);
             request.resolve(transcript);
         } catch (error) {
-            console.log(`[Scribe] ${request.label}: FAILED: ${error}`);
+            console.log(`[Scribe] ${request.label}: FAILED: ${errorMessage(error)}`);
             request.reject(error as Error);
         } finally {
             this.activeTranscriptions--;
@@ -313,7 +314,7 @@ class ScribeTranscriber {
             }
 
             const delayMs = BASE_RETRY_DELAY_MS * Math.pow(2, failures - 1);
-            console.log(`[Scribe] ${label}: request failed (attempt ${failures}/${MAX_ATTEMPTS}), retrying in ${Math.round(delayMs / 1000)}s: ${result.error.message}`);
+            console.log(`[Scribe] ${label}: request failed (attempt ${failures}/${MAX_ATTEMPTS}), retrying in ${Math.round(delayMs / 1000)}s: ${errorMessage(result.error)}`);
             await sleep(delayMs);
             throwIfCancelled();
         }

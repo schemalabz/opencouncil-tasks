@@ -4,6 +4,7 @@ import crypto from "crypto";
 import { ffmpegPath } from '../../lib/ffmpegPath.js';
 import { childEnv } from '../../lib/childEnv.js';
 import { assertFetchableUrl } from '../../lib/fetchableUrl.js';
+import { loggableUrl } from './mediaSource.js';
 import fs from "fs";
 import { Readable } from "stream";
 import { pipeline } from "stream/promises";
@@ -12,6 +13,7 @@ import { promisify } from "util";
 import { uploadToSpaces } from "../uploadToSpaces.js";
 import { getDataDir } from '../../lib/dataDir.js';
 import { SplitMediaFileRequest, MediaType, GenerateHighlightRequest, AspectRatio } from "../../types.js";
+import { errorMessage } from "../../lib/errorMessage.js";
 
 const execFileAsync = promisify(cp.execFile);
 
@@ -382,7 +384,7 @@ const getRemoteContentLength = async (url: string): Promise<number | null> => {
             }
         }
     } catch (error) {
-        console.warn(`⚠️ HEAD ${url} failed: ${error instanceof Error ? error.message : String(error)}`);
+        console.warn(`⚠️ HEAD ${loggableUrl(url)} failed: ${errorMessage(error)}`);
     }
 
     // HEAD gave us nothing, so ask for one byte instead — the full length comes back in
@@ -406,7 +408,7 @@ const getRemoteContentLength = async (url: string): Promise<number | null> => {
             await response.body?.cancel().catch(() => undefined);
         }
     } catch (error) {
-        console.warn(`⚠️ Could not read size of ${url}: ${error instanceof Error ? error.message : String(error)}`);
+        console.warn(`⚠️ Could not read size of ${loggableUrl(url)}: ${errorMessage(error)}`);
     }
 
     return null;
@@ -503,11 +505,11 @@ export const downloadFile = async (url: string): Promise<string> => {
         }
 
         await fs.promises.rename(partPath, fileName);
-        console.log(`Downloaded file ${url} to ${fileName}`);
+        console.log(`Downloaded file ${loggableUrl(url)} to ${fileName}`);
         return fileName;
     } catch (error) {
         await fs.promises.rm(partPath, { force: true }).catch(() => undefined);
-        throw new Error(`Failed to download ${url}: ${error instanceof Error ? error.message : String(error)}`);
+        throw new Error(`Failed to download ${loggableUrl(url)}: ${errorMessage(error)}`);
     }
 };
 

@@ -1,8 +1,11 @@
-import { describe, it, expect, vi, afterEach } from "vitest";
+import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import type aws from "aws-sdk";
 import fs from "fs";
+import http from "http";
+import os from "os";
+import path from "path";
 import { Readable } from "stream";
-import { isMissingObjectError, putPublicFile, resolveUploadKey } from "./uploadToSpaces.js";
+import { isMissingObjectError, putPublicFile, resolveUploadKey, uploadToSpaces } from "./uploadToSpaces.js";
 
 describe("putPublicFile", () => {
     afterEach(() => vi.restoreAllMocks());
@@ -101,5 +104,75 @@ describe("isMissingObjectError", () => {
         expect(isMissingObjectError(new Error("network down"))).toBe(false);
         expect(isMissingObjectError(null)).toBe(false);
         expect(isMissingObjectError(undefined)).toBe(false);
+    });
+});
+
+describe("uploadToSpaces logs", () => {
+    // A voiceprint clip is public-read under voiceprints/<cityId>/<personId>/, and the app
+    // deletes it when consent ends; a log line that names its location outlives that deletion.
+    const BUCKET = "STUB_BUCKET";
+    let server: http.Server;
+    let host: string;
+    let headStatus: number;
+    let clip: string;
+
+    const lines = (spy: { mock: { calls: unknown[][] } }) =>
+        spy.mock.calls.map((args) => args.map(String).join(" ")).join("\n");
+
+    beforeEach(async () => {
+        headStatus = 404;
+        server = http.createServer((req, res) => {
+            req.resume();
+            req.on("end", () => {
+                res.writeHead(req.method === "HEAD" ? headStatus : 200, { ETag: '"0"' });
+                res.end();
+            });
+        });
+        await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+        host = `127.0.0.1:${(server.address() as { port: number }).port}`;
+        vi.stubEnv("DO_SPACES_ENDPOINT", `http://${host}`);
+        vi.stubEnv("DO_SPACES_BUCKET", BUCKET);
+        vi.stubEnv("DO_SPACES_KEY", "k");
+        vi.stubEnv("DO_SPACES_SECRET", "s");
+        clip = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "upload-log-")), "clip.mp3");
+        fs.writeFileSync(clip, Buffer.alloc(2048, 1));
+    });
+
+    afterEach(async () => {
+        vi.restoreAllMocks();
+        vi.unstubAllEnvs();
+        fs.rmSync(path.dirname(clip), { recursive: true, force: true });
+        await new Promise<void>((done) => server.close(() => done()));
+    });
+
+    const expectNoLocation = (log: string) => {
+        expect(log).toContain("clip_v1.mp3");
+        expect(log).not.toContain("voiceprints/");
+        expect(log).not.toContain("PERSON");
+        expect(log).not.toContain(host);
+        expect(log).not.toContain(BUCKET);
+    };
+
+    it("names the uploaded file, not its URL, and still returns the URL", async () => {
+        const log = vi.spyOn(console, "log").mockImplementation(() => {});
+
+        const urls = await uploadToSpaces({ files: [clip], spacesPath: "voiceprints/CITY/PERSON" }, () => {});
+
+        expect(urls).toEqual([`https://${BUCKET}.${host}/voiceprints/CITY/PERSON/clip_v1.mp3`]);
+        expect(lines(log)).toContain("Uploaded file clip_v1.mp3");
+        expectNoLocation(lines(log));
+    });
+
+    it("names the file, not its key, when the existence check fails", async () => {
+        headStatus = 403;
+        vi.spyOn(console, "log").mockImplementation(() => {});
+        const error = vi.spyOn(console, "error").mockImplementation(() => {});
+
+        await expect(
+            uploadToSpaces({ files: [clip], spacesPath: "voiceprints/CITY/PERSON" }, () => {}),
+        ).rejects.toBeTruthy();
+
+        const message = error.mock.calls.map((args) => String(args[0])).join("\n");
+        expectNoLocation(message);
     });
 });

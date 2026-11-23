@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { errorMessage } from './errorMessage.js';
 
 export interface AlignedWord {
     text: string;
@@ -40,12 +41,12 @@ export async function forcedAlign(audioPath: string, text: string): Promise<Alig
     try {
         return await attemptAlign(audioPath, text, apiKey);
     } catch (firstError) {
-        console.warn(`⚠️ forced-alignment attempt 1 failed, retrying once: ${firstError instanceof Error ? firstError.message : String(firstError)}`);
+        console.warn(`⚠️ forced-alignment attempt 1 failed, retrying once: ${errorMessage(firstError)}`);
         try {
             return await attemptAlign(audioPath, text, apiKey);
         } catch (secondError) {
             if (secondError instanceof AlignmentError) throw secondError;
-            throw new AlignmentError(`forced-alignment failed after retry: ${secondError instanceof Error ? secondError.message : String(secondError)}`);
+            throw new AlignmentError(`forced-alignment failed after retry: ${errorMessage(secondError)}`);
         }
     }
 }

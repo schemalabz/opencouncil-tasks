@@ -1,5 +1,6 @@
 import { saveFailedCallback, removeFailedCallback } from './failedCallbackStore.js';
 import { extractMeetingId, taskStatusIdFromUrl } from '../utils.js';
+import { errorMessage } from './errorMessage.js';
 
 export type PostResult = { ok: boolean; status?: number; error?: string };
 
@@ -26,8 +27,8 @@ export const postCallback = async (callbackUrl: string, payload: unknown): Promi
             signal: AbortSignal.timeout(30_000),
         });
         return { ok: response.ok, status: response.status };
-    } catch (error: any) {
-        return { ok: false, error: error?.message ?? String(error) };
+    } catch (error) {
+        return { ok: false, error: errorMessage(error) };
     }
 };
 
@@ -82,12 +83,12 @@ export const deliverTerminalCallback = async (
     };
 
     // Both ways out of the loop end the same way: say why, try to keep the payload, and if
-    // even that failed put it in the log — the last copy of the result, in the only place
-    // that still ships off the box.
+    // even that failed put it in the log on the host — the last copy of the result.
     //
-    // The URL goes in token and all, on purpose: re-delivering by hand means POSTing the
-    // payload back, and a result with no destination is only half a recovery. This is the
-    // one log line that still carries the token.
+    // The URL goes in token and all, because that is the whole point: re-delivering by hand
+    // means POSTing the payload back, and a result with no destination is only half a
+    // recovery. This is the one log line that carries the token, and the payload can hold a
+    // voiceprint; both are kept on purpose, for this rare double failure.
     const giveUp = async (): Promise<void> => {
         console.error(`Callback for ${taskType} undeliverable after ${attempts} attempt(s): ${last.status ?? last.error}`);
         await persist();

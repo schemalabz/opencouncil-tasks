@@ -4,6 +4,7 @@ import { importanceGuidelines } from "../lib/importanceGuidelines.js";
 import { authorityTerms, locationTextRule } from "../lib/authority.js";
 import { languageDirectiveSuffix } from "../lib/language.js";
 import { fetchAgendaDocument, type AgendaDocument } from "../lib/documentConversion.js";
+import { loggableUrl } from "./utils/mediaSource.js";
 import { AGENDA_ITEM_TITLE_RULES, normalizeAgendaItemTitle } from "../lib/agendaItemTitle.js";
 import { meetingRules, MEETING_SCHEMA, markBody, normalizeMeeting, pickMeeting, type MeetingRecordWarningCode, type RawAgendaMeeting } from "../lib/agendaMeetingRecord.js";
 import { AgendaMeeting, AgendaMeetingRecord, AuthorityType, CityLanguage, CountryCode, ProcessAgendaRequest, ProcessAgendaResult, Subject, TaskWarning, TopicLabelInfo } from "../types.js";
@@ -155,7 +156,7 @@ export const processAgenda: Task<ProcessAgendaRequest, ProcessAgendaResult> = as
     console.log(`📊 Request Details:`);
     console.log(`   • City: ${request.cityName}`);
     console.log(`   • Date: ${request.date}`);
-    console.log(`   • Agenda: ${request.agendaUrl}`);
+    console.log(`   • Agenda: ${loggableUrl(request.agendaUrl)}`);
     console.log(`   • People: ${request.people.length}`);
     console.log(`   • Topic labels: ${request.topicLabels.length}`);
     console.log('───────────────────────────────────────────────────────────');

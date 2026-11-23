@@ -34,6 +34,7 @@ import { renderComparisonHtml } from './lib/runs/html.js';
 import path from 'path';
 import { applyDiarization } from './tasks/applyDiarization.js';
 import { getExpressAppWithCallbacks, isUsingMinIO, hasRealSpacesCredentials, extractMeetingId } from './utils.js';
+import { errorMessage } from './lib/errorMessage.js';
 import { CallbackServer } from './lib/CallbackServer.js';
 import PyannoteDiarizer from './lib/PyannoteDiarize.js';
 import { AdministrativeBodyType, AgendaMeeting, AgendaMeetingRecord, AuthorityType, CityLanguage, DiarizeResult, TaskWarning } from './types.js';
@@ -556,8 +557,7 @@ program
                     console.log(`  Callback server responded with ${resp.status} (expected 404, but server is reachable)\n`);
                 }
             } catch (error) {
-                const msg = error instanceof Error ? error.message : String(error);
-                console.error(`  Callback server is NOT reachable: ${msg}\n`);
+                console.error(`  Callback server is NOT reachable: ${errorMessage(error)}\n`);
                 console.error('Ensure ngrok (or equivalent tunnel) is running and PUBLIC_URL is correct.');
                 console.error('Use --skip-preflight to bypass this check.');
                 server.close();
@@ -622,7 +622,7 @@ program
                     console.log(`\nCleaning up Mux asset: ${result.muxAssetId}`);
                     await deleteMuxAsset(result.muxAssetId);
                 } catch (cleanupErr) {
-                    console.warn(`Warning: Mux cleanup failed: ${cleanupErr instanceof Error ? cleanupErr.message : cleanupErr}`);
+                    console.warn(`Warning: Mux cleanup failed: ${errorMessage(cleanupErr)}`);
                 }
             }
 
@@ -656,7 +656,7 @@ program
         } catch (error) {
             const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
             console.error(`\nSmoke test FAILED after ${elapsed}s`);
-            console.error(error instanceof Error ? error.message : error);
+            console.error(errorMessage(error));
             process.exitCode = 1;
         } finally {
             server.close();
@@ -742,7 +742,7 @@ program
                 console.log('\n' + json);
             }
         } catch (error) {
-            console.error('Error extracting decision:', error instanceof Error ? error.message : error);
+            console.error('Error extracting decision:', errorMessage(error));
             process.exitCode = 1;
         } finally {
             server.close();
@@ -1025,8 +1025,7 @@ async function tasksServerRequest(path: string, method: 'GET' | 'POST' = 'GET'):
     try {
         response = await fetch(`${tasksServerUrl()}${path}`, { method, headers });
     } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        throw new Error(`${method} ${tasksServerUrl()}${path} failed: ${msg}`);
+        throw new Error(`${method} ${tasksServerUrl()}${path} failed: ${errorMessage(err)}`);
     }
     const body: any = await response.json().catch(() => ({}));
     if (!response.ok) {
@@ -1178,7 +1177,7 @@ program
                 console.log(`\nResult saved to ${options.outputFile}`);
             }
         } catch (error) {
-            console.error('Error processing agenda:', error instanceof Error ? error.message : error);
+            console.error('Error processing agenda:', errorMessage(error));
             process.exitCode = 1;
         } finally {
             server.close();
@@ -1232,7 +1231,7 @@ program
             for (const w of result.warnings) console.log(`  [${w.severity}] ${w.code}: ${w.message}`);
             console.log(`\nTokens: ${formatUsage(result.extraction.usage)}`);
         } catch (error) {
-            console.error('Error reading the meetings:', error instanceof Error ? error.message : error);
+            console.error('Error reading the meetings:', errorMessage(error));
             process.exitCode = 1;
         } finally {
             server.close();
@@ -1310,7 +1309,7 @@ program
                         const r = result.record;
                         console.log(`  ${key(row)}: ${r ? `${r.kind ?? '-'} #${r.sessionNumber ?? '-'} ${r.format ?? '-'}` : 'not read'}${result.warnings.length ? ` (${result.warnings.map(w => w.code).join(', ')})` : ''}`);
                     } catch (error) {
-                        const message = error instanceof Error ? error.message : String(error);
+                        const message = errorMessage(error);
                         done.set(key(row), { ...base, record: null, meetings: [], thisMeeting: null, warnings: [], error: message });
                         console.log(`  ${key(row)}: error: ${message}`);
                     }
@@ -1322,7 +1321,7 @@ program
             const failed = [...done.values()].filter(r => r.error).length;
             console.log(`\nRead ${pending.length - failed} of ${pending.length}${failed ? `, ${failed} failed (run again to retry)` : ''}. Tokens: ${input} in, ${output} out. -> ${options.outputFile}`);
         } catch (error) {
-            console.error('Error reading the meeting records:', error instanceof Error ? error.message : error);
+            console.error('Error reading the meeting records:', errorMessage(error));
             process.exitCode = 1;
         } finally {
             server.close();

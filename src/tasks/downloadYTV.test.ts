@@ -1,4 +1,8 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { inspect } from 'node:util';
 import {
   offlineSource, formatBytes, parseLoudnormStats, needsLoudnormCorrection, isSilentAudio,
   downloadUntilComplete, isCachedMediaFor, parseVideoStartShift, buildRewriteArgs,
@@ -383,7 +387,7 @@ describe('downloadUntilComplete', () => {
   });
 
   it('fails fast on a permanently-gone YouTube video instead of burning the full wait', async () => {
-    const download = vi.fn().mockRejectedValue(new Error('yt-dlp download failed: ERROR: [youtube] x: Video unavailable'));
+    const download = vi.fn().mockRejectedValue(new Error('ERROR: [youtube] x: Video unavailable'));
     const deps = makeDeps({ download });
 
     const err = await downloadUntilComplete('https://youtu.be/dQw4w9WgXcQ', deps, CONFIG, () => {})
@@ -609,7 +613,7 @@ describe('downloadUntilComplete', () => {
     // Exact message shape from yt-dlp: the facebook extractor calls raise_login_required()
     // on "You must log in to continue" pages, whose default message is below.
     const download = vi.fn().mockRejectedValue(new Error(
-      'yt-dlp download failed: ERROR: [facebook] 985543467438673: This video is only available for registered users. Use --cookies for the authentication.'));
+      'ERROR: [facebook] 985543467438673: This video is only available for registered users. Use --cookies for the authentication.'));
     const deps = makeDeps({ download });
 
     const err = await downloadUntilComplete(
@@ -625,11 +629,11 @@ describe('downloadUntilComplete', () => {
   // Vimeo video served only as FairPlay-encrypted HLS.
   it.each([
     ['https://vimeo.com/event/6265464',
-      'yt-dlp download failed: ERROR: [vimeo:event] 6265464: Cannot download embed-only video without embedding URL. Please call yt-dlp with the URL of the page that embeds this video.'],
+      'ERROR: [vimeo:event] 6265464: Cannot download embed-only video without embedding URL. Please call yt-dlp with the URL of the page that embeds this video.'],
     ['https://vimeo.com/1234971994',
-      'yt-dlp download failed: ERROR: [vimeo] 1234971994: The web client only works when logged-in. Use --cookies, --cookies-from-browser, --username and --password, --netrc-cmd, or --netrc (vimeo) to provide account credentials.'],
+      'ERROR: [vimeo] 1234971994: The web client only works when logged-in. Use --cookies, --cookies-from-browser, --username and --password, --netrc-cmd, or --netrc (vimeo) to provide account credentials.'],
     ['https://player.vimeo.com/video/76979871',
-      'yt-dlp download failed: yt-dlp exited with code 1: ERROR: This format is DRM protected; Try selecting another format with --format or add --check-formats to automatically fallback to the next best format'],
+      'ERROR: This format is DRM protected; Try selecting another format with --format or add --check-formats to automatically fallback to the next best format'],
   ])('fails fast on a Vimeo video waiting cannot fix (%s)', async (url, message) => {
     const download = vi.fn().mockRejectedValue(new Error(message));
     const deps = makeDeps({ download });
@@ -647,8 +651,8 @@ describe('downloadUntilComplete', () => {
     // processing — so that wrapper must stay retryable, not permanent.
     const download = vi.fn()
       .mockRejectedValueOnce(new Error(
-        'yt-dlp download failed: ERROR: [facebook] 985543467438673: The video is not available, Facebook said: "This content isn\'t available right now"'))
-      .mockRejectedValueOnce(new Error('yt-dlp download failed: ERROR: [facebook] Cannot parse data'))
+        'ERROR: [facebook] 985543467438673: The video is not available, Facebook said: "This content isn\'t available right now"'))
+      .mockRejectedValueOnce(new Error('ERROR: [facebook] Cannot parse data'))
       .mockResolvedValueOnce(RAW);
     const deps = makeDeps({ download });
 
@@ -711,4 +715,109 @@ describe('isCachedMediaFor', () => {
     expect(isCachedMediaFor(videoId, `${videoId}X.mp4`)).toBe(false);
     expect(isCachedMediaFor(videoId, 'otherId.mp4')).toBe(false);
   });
+});
+
+describe('a failed yt-dlp call in a download', () => {
+  const PROXY = 'http://user:PROXYPASS@127.0.0.1:1';
+  let dir: string;
+
+  // A stand-in for the yt-dlp binary. The lookup (`-O`) of a YouTube URL succeeds; any
+  // other call fails the way FAKE_MODE says.
+  const FAKE_YTDLP = `
+const args = process.argv.slice(2);
+const url = args[args.length - 1];
+if (process.env.FAKE_MODE === 'unsupported') {
+  process.stderr.write('[debug] Command-line config: ' + JSON.stringify(args) + '\\nERROR: Unsupported URL: ' + url + '\\n');
+  process.exit(1);
+}
+if (process.env.FAKE_MODE === 'logged_in') {
+  process.stderr.write('ERROR: [generic] Unable to extract something: ' + 'x'.repeat(450) + '\\n' +
+    'ERROR: [vimeo] 123: ' + 'y'.repeat(120) + ' This video only works when logged-in. Use --cookies-from-browser ...\\n');
+  process.exit(1);
+}
+if (args.includes('-O')) {
+  process.stdout.write(JSON.stringify({ extractor_key: 'Youtube', id: 'dQw4w9WgXcQ', duration: 60 }) + '\\n');
+  process.exit(0);
+}
+for (let i = 0; i < 2000; i++) process.stderr.write('WARNING: [youtube] warning ' + i + ' for ' + url + '\\n');
+process.exit(1);
+`;
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ytdlp-failure-'));
+    const fake = path.join(dir, 'yt-dlp');
+    fs.writeFileSync(fake, `#!${process.execPath}\n${FAKE_YTDLP}`, { mode: 0o755 });
+    vi.stubEnv('YTDLP_BIN_PATH', fake);
+    vi.stubEnv('YTDLP_PROXY', PROXY);
+    vi.stubEnv('YTDLP_AUTO_UPDATE', 'false');
+    vi.stubEnv('DATA_DIR', path.join(dir, 'data'));
+    vi.stubEnv('LIVESTREAM_DOWNLOAD_MAX_WAIT_MS', '1');
+    vi.stubEnv('LIVESTREAM_DOWNLOAD_POLL_MS', '1');
+    vi.resetModules();
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  // downloadYTV.ts reads YTDLP_BIN_PATH when it loads.
+  const loadDownloadMedia = async () => (await import('./downloadYTV.js')).downloadMedia;
+
+  it('prints neither the query of the URL nor the proxy password when a lookup fails', async () => {
+    vi.stubEnv('FAKE_MODE', 'unsupported');
+    const downloadMedia = await loadDownloadMedia();
+
+    const error = await downloadMedia('http://127.0.0.1:1/page.html?token=SECRETTOK', () => { }).catch((e: unknown) => e);
+
+    expect((error as Error).name).toBe('MediaDownloadError');
+    const printed = inspect(error);
+    expect(printed).not.toContain('SECRETTOK');
+    expect(printed).not.toContain('PROXYPASS');
+    expect((error as Error).message).toBe('ERROR: Unsupported URL: http://127.0.0.1:1 ' +
+      '(Send the URL of a video page, a page that embeds a video player, or a media file.)');
+  }, 20_000);
+
+  it('names the class and its hint when a long later ERROR line holds the class words', async () => {
+    vi.stubEnv('FAKE_MODE', 'logged_in');
+    const { inspectMedia, downloadMedia } = await import('./downloadYTV.js');
+    const hint = 'The source requires an account. For Vimeo, a player.vimeo.com/video/<id> URL or the page that embeds the video may work.';
+
+    const inspected = await inspectMedia('http://127.0.0.1:9/video');
+    expect(inspected).toMatchObject({ supported: false, reason: 'login_required', retryable: false, hint });
+    expect(inspected.supported === false && inspected.message).toContain('only works when logged-in');
+
+    const error = await downloadMedia('http://127.0.0.1:9/video', () => { }).catch((e: unknown) => e);
+    expect((error as Error).name).toBe('MediaDownloadError');
+    expect((error as Error).message).toContain('only works when logged-in');
+    expect((error as Error).message).toContain(`(${hint})`);
+  }, 20_000);
+
+  it('prints neither the query of the URL nor the proxy password when yt-dlp cannot start', async () => {
+    vi.stubEnv('YTDLP_BIN_PATH', path.join(dir, 'missing', 'yt-dlp'));
+    vi.spyOn(console, 'warn').mockImplementation(() => { });
+    const downloadMedia = await loadDownloadMedia();
+
+    const error = await downloadMedia('http://127.0.0.1:1/page.html?token=SECRETTOK', () => { }).catch((e: unknown) => e);
+
+    expect((error as Error).name).toBe('MediaDownloadError');
+    const printed = inspect(error);
+    expect(printed).not.toContain('SECRETTOK');
+    expect(printed).not.toContain('PROXYPASS');
+  }, 20_000);
+
+  it('logs each failed download attempt in less than 1 KB when yt-dlp writes many warnings', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => { });
+    const downloadMedia = await loadDownloadMedia();
+
+    const error = await downloadMedia('https://www.youtube.com/watch?v=dQw4w9WgXcQ&token=SECRETTOK', () => { }).catch((e: unknown) => e);
+
+    expect((error as Error).name).toBe('MediaDownloadError');
+    const attempts = warn.mock.calls.map((args) => args.join(' ')).filter((line) => line.includes('[download-complete]') && line.includes('attempt'));
+    expect(attempts.length).toBeGreaterThan(0);
+    for (const line of attempts) expect(Buffer.byteLength(line)).toBeLessThan(1024);
+    expect(attempts.join('\n')).toContain('yt-dlp exited with code 1');
+    expect(inspect(error)).not.toContain('SECRETTOK');
+  }, 20_000);
 });

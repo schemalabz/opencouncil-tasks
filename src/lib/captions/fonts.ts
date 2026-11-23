@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { getDataDir } from '../dataDir.js';
+import { errorMessage } from '../errorMessage.js';
 
 /**
  * Fonts for libass (`subtitles=...:fontsdir=`).
@@ -75,7 +76,7 @@ export async function ensureFonts(): Promise<string> {
         console.log(`🔤 fetched ${CHIP_FONT_FAMILY} for the speaker chip`);
         return CHIP_FONT_FAMILY;
     } catch (err) {
-        console.warn(`⚠️ ${CHIP_FONT_FAMILY} unavailable (${err instanceof Error ? err.message : String(err)}); speaker chip falls back to ${CHIP_FONT_FALLBACK}`);
+        console.warn(`⚠️ ${CHIP_FONT_FAMILY} unavailable (${errorMessage(err)}); speaker chip falls back to ${CHIP_FONT_FALLBACK}`);
         return CHIP_FONT_FALLBACK;
     }
 }
