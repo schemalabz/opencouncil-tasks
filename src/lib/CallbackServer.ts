@@ -61,6 +61,10 @@ export class CallbackServer {
                 resolve(data);
             });
         });
+        // A caller can fail before it awaits the promise (a job that did not
+        // start), and the timeout then rejects it with nothing to handle it.
+        // An unhandled rejection stops the server. An awaiter still gets the rejection.
+        callbackPromise.catch(() => undefined);
 
         return { callbackPromise, url };
     }

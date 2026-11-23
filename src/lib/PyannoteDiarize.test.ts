@@ -1,7 +1,16 @@
-import { describe, it, expect } from 'vitest';
+import { afterEach, beforeAll, describe, it, expect, vi } from 'vitest';
 import { inspect } from 'node:util';
-import { isValidMatch, PLACEHOLDER_VOICEPRINT_LABEL, PYANNOTE_ERROR_FIELD_MAX_CHARS, PyannoteHttpError, pickDiarizationTimeline } from './PyannoteDiarize.js';
+import { Router } from 'express';
+import PyannoteDiarizer, { isValidMatch, PLACEHOLDER_VOICEPRINT_LABEL, PYANNOTE_ERROR_FIELD_MAX_CHARS, PyannoteHttpError, pickDiarizationTimeline } from './PyannoteDiarize.js';
+import { CallbackServer } from './CallbackServer.js';
 import { Diarization } from '../types.js';
+
+// The module reads its settings when it loads. No test reaches the address: fetch is a stub.
+vi.hoisted(() => {
+    process.env.PYANNOTE_DIARIZE_API_URL = 'http://pyannote.invalid';
+    process.env.PYANNOTE_API_TOKEN = 'test-token';
+    process.env.MOCK_PYANNOTE = 'false';
+});
 
 const overlapping: Diarization = [
     { start: 0, end: 6, speaker: 'A' },
@@ -77,5 +86,153 @@ describe('PyannoteHttpError', () => {
         const error = new PyannoteHttpError(422, 'Unprocessable Entity', JSON.stringify({ detail: 'invalid', input: { voiceprint: 'V'.repeat(2000) } }));
         expect(Object.values(error)).not.toContainEqual(expect.stringMatching(/V{20}/));
         expect(inspect(error)).not.toMatch(/V{20}/);
+    });
+});
+
+describe('PyannoteDiarizer', () => {
+    beforeAll(() => {
+        CallbackServer.getInstance(Router(), '/callback');
+    });
+
+    afterEach(() => {
+        vi.useRealTimers();
+        vi.unstubAllGlobals();
+        vi.restoreAllMocks();
+    });
+
+    describe('a job that does not start', () => {
+        const refused = () => vi.fn().mockRejectedValue(new TypeError('fetch failed', { cause: new Error('connect ECONNREFUSED') }));
+        const answersNull = () => vi.fn().mockImplementation(async () => new Response('null', { status: 200 }));
+
+        const unhandledAfterTimeout = async (fetchStub: ReturnType<typeof vi.fn>, start: (diarizer: PyannoteDiarizer) => Promise<unknown>, message: string | RegExp) => {
+            vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+            vi.spyOn(console, 'log').mockImplementation(() => { });
+            vi.stubGlobal('fetch', fetchStub);
+            const unhandled: unknown[] = [];
+            const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+            process.on('unhandledRejection', onUnhandled);
+            try {
+                await expect(start(new PyannoteDiarizer())).rejects.toThrow(message);
+                // The job's callback now times out, and nothing awaits it.
+                await vi.runAllTimersAsync();
+                await new Promise(resolve => setImmediate(resolve));
+            } finally {
+                process.off('unhandledRejection', onUnhandled);
+            }
+            return unhandled;
+        };
+
+        it('leaves no unhandled rejection when the callback of a voiceprint job times out', async () => {
+            const unhandled = await unhandledAfterTimeout(refused(), diarizer => diarizer.generateVoiceprint('https://clips.invalid/a.mp3'),
+                'Failed to start voiceprint generation: fetch failed (connect ECONNREFUSED)');
+            expect(unhandled).toEqual([]);
+        });
+
+        it('leaves no unhandled rejection when the callback of an identification job times out', async () => {
+            const unhandled = await unhandledAfterTimeout(refused(), diarizer => diarizer.identifySingle('https://audio.invalid/a.mp3', []),
+                'Failed to start identification job: fetch failed (connect ECONNREFUSED)');
+            expect(unhandled).toEqual([]);
+        });
+
+        it('leaves no unhandled rejection when pyannote answers the start of a voiceprint job with null', async () => {
+            const unhandled = await unhandledAfterTimeout(answersNull(), diarizer => diarizer.generateVoiceprint('https://clips.invalid/a.mp3'),
+                /reading 'jobId'/);
+            expect(unhandled).toEqual([]);
+        });
+
+        it('leaves no unhandled rejection when pyannote answers the start of an identification job with null', async () => {
+            const unhandled = await unhandledAfterTimeout(answersNull(), diarizer => diarizer.identifySingle('https://audio.invalid/a.mp3', []),
+                /reading 'jobId'/);
+            expect(unhandled).toEqual([]);
+        });
+    });
+
+    describe('pyannote answers', () => {
+        const clipUrl = 'https://clips.invalid/a.mp3';
+        const voiceprint = 'V'.repeat(2000);
+        type Route = (init: RequestInit) => Response;
+        /** A fetch stub that answers each "METHOD path" with its routes in turn, the last one again and again. */
+        const answering = (routes: Record<string, Route[]>) => vi.fn().mockImplementation(async (url: string, init: RequestInit) => {
+            const key = `${init.method} ${new URL(url).pathname}`;
+            const queue = routes[key];
+            if (!queue) throw new Error(`no route for ${key}`);
+            return (queue.length > 1 ? queue.shift()! : queue[0])(init);
+        });
+        /** An answer that repeats the request, as a validation error does. */
+        const repeatingRequest = (status: number, statusText: string): Route => init =>
+            new Response(JSON.stringify({ detail: [{ msg: 'invalid', input: JSON.parse(String(init.body)) }] }), { status, statusText });
+
+        it('rejects a start with an error that names the status, also when printed through the wrapper', async () => {
+            vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+            vi.spyOn(console, 'log').mockImplementation(() => { });
+            vi.stubGlobal('fetch', answering({ 'POST /identify': [repeatingRequest(422, 'Unprocessable Entity')] }));
+
+            const error = await new PyannoteDiarizer().identifySingle(clipUrl, [{ personId: 'anna', voiceprint }]).catch((e: unknown) => e);
+            await vi.runAllTimersAsync();
+
+            expect(error).toBeInstanceOf(Error);
+            const printed = inspect(error);
+            expect(printed).not.toMatch(/V{20}/);
+            expect(printed).not.toContain('clips.invalid');
+            expect(printed).not.toContain('/callback/');
+            expect((error as Error).message).toBe('Failed to start identification job: pyannote answered HTTP 422 Unprocessable Entity');
+        });
+
+        it('gives a PyannoteHttpError with the status for a 404, and the error holds no token', async () => {
+            vi.stubGlobal('fetch', answering({
+                'GET /jobs/job-1': [() => new Response(JSON.stringify({ detail: 'Job not found', headers: { authorization: 'Bearer test-token' } }), { status: 404, statusText: 'Not Found' })],
+            }));
+
+            const error = await new PyannoteDiarizer().getJobStatus('job-1').catch((e: unknown) => e);
+
+            expect(error).toBeInstanceOf(PyannoteHttpError);
+            expect((error as PyannoteHttpError).status).toBe(404);
+            expect((error as Error).message).toBe('pyannote answered HTTP 404 Not Found: Job not found');
+            expect(inspect(error)).not.toContain('test-token');
+        });
+
+        it('gives an error that does not hold the body for a 2xx answer that is not JSON', async () => {
+            vi.stubGlobal('fetch', answering({ 'GET /jobs/job-1': [() => new Response(`<html>${clipUrl} ${voiceprint}</html>`, { status: 200 })] }));
+
+            const error = await new PyannoteDiarizer().getJobStatus('job-1').catch((e: unknown) => e);
+
+            expect(error).toBeInstanceOf(Error);
+            const printed = inspect(error);
+            expect(printed).not.toMatch(/V{20}/);
+            expect(printed).not.toContain('clips.invalid');
+        });
+
+        it('logs the job id and the status word of a job, and not the request or the output', async () => {
+            vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+            const lines: string[] = [];
+            const capture = (...args: unknown[]) => { lines.push(args.map(String).join(' ')); };
+            vi.spyOn(console, 'log').mockImplementation(capture);
+            vi.spyOn(console, 'warn').mockImplementation(capture);
+            vi.spyOn(console, 'error').mockImplementation(capture);
+            vi.stubGlobal('fetch', answering({
+                'POST /voiceprint': [init => new Response(JSON.stringify({ jobId: 'job-7', status: 'created', input: JSON.parse(String(init.body)) }), { status: 200 })],
+                'GET /jobs/job-7': [
+                    () => new Response(`<html><body>502 Bad Gateway for ${clipUrl}</body></html>`, { status: 502, statusText: 'Bad Gateway' }),
+                    () => new Response(JSON.stringify({ jobId: 'job-7', status: 'succeeded', output: { voiceprint } }), { status: 200 }),
+                ],
+            }));
+
+            const result = new PyannoteDiarizer().generateVoiceprint(clipUrl).catch((e: unknown) => e);
+            await vi.advanceTimersByTimeAsync(20_000);
+            await vi.advanceTimersByTimeAsync(20_000);
+            await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
+            const error = await result;
+            lines.push(inspect(error));
+
+            expect(lines).toContainEqual(expect.stringMatching(/job-7.*created/));
+            expect(lines).toContainEqual(expect.stringMatching(/job-7.*HTTP 502 Bad Gateway/));
+            expect(lines).toContainEqual(expect.stringMatching(/job-7.*succeeded/));
+            expect((error as Error).message).toBe('Callback timed out');
+            for (const line of lines) {
+                expect(line).not.toContain('clips.invalid');
+                expect(line).not.toContain('/callback/');
+                expect(line).not.toMatch(/V{20}/);
+            }
+        });
     });
 });
