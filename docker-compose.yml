@@ -1,3 +1,12 @@
+# The project and service labels let the logs service keep only the lines of
+# its own project: production and staging run on the same host.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+    labels: "com.docker.compose.project,com.docker.compose.service"
+
 services:
   app:
     build:
@@ -14,16 +23,16 @@ services:
     environment:
       TZ: "Europe/Athens"
       YTDLP_PROXY: "${YTDLP_PROXY:-}"
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
+      # json: one JSON line per log record on stdout, for the logs service. Set it in
+      # the .env together with COMPOSE_PROFILES=logs. logs/app.log stays text.
+      LOG_FORMAT: ${LOG_FORMAT:-}
+    logging: *logging
     restart: unless-stopped
 
   redis:
     image: redis:7-alpine
     restart: unless-stopped
+    logging: *logging
     command:
       - redis-server
       - --save
@@ -39,11 +48,7 @@ services:
     build:
       context: ./docker/pgsync
     image: opencouncil/pgsync:7.3.0-columns
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
+    logging: *logging
     restart: unless-stopped
     env_file:
       - .env
@@ -62,6 +67,37 @@ services:
     command: -d
     depends_on:
       - redis
+
+  # Ships this project's container logs to PostHog Logs: see docs/logs.md.
+  # Off unless the .env sets COMPOSE_PROFILES=logs.
+  logs:
+    image: otel/opentelemetry-collector-contrib:0.151.0@sha256:d57bfe8eee2378f31cb1193239fbcac521d54a5a071fca2bfc106916a32b892d
+    profiles: [logs]
+    restart: unless-stopped
+    # Docker's log files are readable by root only. Root reads them as their
+    # owner, so the collector needs no capability.
+    user: "0"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes:
+      - ./docker/otelcol/config.yaml:/etc/otelcol/config.yaml:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - otelcol:/var/lib/otelcol
+    environment:
+      COMPOSE_PROJECT_NAME: ${COMPOSE_PROJECT_NAME}
+      DEPLOYMENT_ENV: ${DEPLOYMENT_ENV:-}
+      POSTHOG_PROJECT_TOKEN: ${POSTHOG_PROJECT_TOKEN:-}
+    mem_limit: 200m
+    logging: *logging
+
+volumes:
+  # The collector's file positions and send queue. Compose prefixes the name
+  # with the project, so production and staging keep separate state. It is not
+  # in ./data: the app's entrypoint gives ./data to the app's user, and the
+  # collector, root without capabilities, cannot write a folder of another user.
+  otelcol:
 
 x-buildkit:
   enabled: true

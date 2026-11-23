@@ -110,6 +110,14 @@ Check whether the range changes the PGSync daemon:
 git diff --stat <current>..<deploy_tag> -- docker/pgsync docker-compose.yml scripts/check-pgsync.sh
 ```
 
+Check also whether the range changes the log collector:
+
+```bash
+git diff --stat <current>..<deploy_tag> -- docker/otelcol docker-compose.yml
+```
+
+If `docker/otelcol` or the `logs` service in `docker-compose.yml` changed and the environment's `.env` sets `COMPOSE_PROFILES=logs`, run `docker compose up -d --force-recreate logs` after the deploy (`docs/logs.md`).
+
 This deploy rebuilds only the `app` service. A change to `docker/pgsync` or to the `pgsync` service reaches the daemon only when the daemon is recreated, and a new image acts only after a bootstrap or a setup refresh (`docs/pgsync-setup.md`, "The PGSync Image"). If the range has such a change, tell the user, and hand over to `/es-deploy` in the opencouncil repository after this deploy. That skill recreates the daemon in the right order with the views and the schema.
 
 ## Step 4: Confirm and Deploy
@@ -142,7 +150,7 @@ docker compose ps app
 SCRIPT
 ```
 
-Report the result. If the container didn't start, show the last 20 lines of logs:
+Report the result. If the container didn't start, show the last 20 lines of logs. When the `.env` sets `LOG_FORMAT=json`, they are JSON lines; `logs/app.log` (the `/logs` skill) has the same lines as text:
 
 ```bash
 ssh root@134.122.74.255 "cd <target-directory> && docker compose logs app --tail 20"

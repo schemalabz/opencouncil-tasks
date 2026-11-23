@@ -37,3 +37,14 @@ jobs:
         run: |
           docker build -t opencouncil/pgsync:ci docker/pgsync
           docker run --rm --entrypoint pip opencouncil/pgsync:ci show pgsync | grep '^Version'
+
+      # A configuration error shows only when the collector starts on the host. The
+      # check uses the image of the logs service, so it runs the version that the host runs.
+      - name: Validate log collector configuration
+        run: |
+          image=$(awk '/^  logs:$/ {found = 1} found && $1 == "image:" {print $2; exit}' docker-compose.yml)
+          test -n "$image"
+          docker run --rm \
+            -e COMPOSE_PROJECT_NAME=ci -e DEPLOYMENT_ENV=ci -e POSTHOG_PROJECT_TOKEN=phc_ci \
+            -v "$PWD/docker/otelcol/config.yaml:/etc/otelcol/config.yaml:ro" \
+            "$image" validate --config=/etc/otelcol/config.yaml
