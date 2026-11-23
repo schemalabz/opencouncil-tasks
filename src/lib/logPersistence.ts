@@ -1,5 +1,6 @@
 import { createWriteStream, statSync, renameSync, existsSync, mkdirSync, type WriteStream } from 'node:fs';
 import { join } from 'node:path';
+import { recordAsText, stripAnsi } from './structuredConsole.js';
 
 const MAX_SIZE = 50 * 1024 * 1024; // 50MB per file
 const MAX_FILES = 5; // keep 5 rotated files (~300MB total max)
@@ -32,13 +33,6 @@ function rotate(): void {
   } catch {
     // rotation failure must never crash the app
   }
-}
-
-// eslint-disable-next-line no-control-regex
-const ANSI_RE = /\x1b\[[0-9;]*m/g;
-
-function stripAnsi(s: string): string {
-  return s.replace(ANSI_RE, '');
 }
 
 function timestamp(): string {
@@ -78,7 +72,7 @@ export function enableLogPersistence(): void {
   const origStderrWrite = process.stderr.write.bind(process.stderr);
 
   process.stdout.write = function (chunk: string | Uint8Array, ...args: unknown[]): boolean {
-    try { stream.write(`${timestamp()} ${stripAnsi(String(chunk))}`); } catch {}
+    try { stream.write(`${timestamp()} ${recordAsText(String(chunk)) ?? stripAnsi(String(chunk))}`); } catch {}
     return origStdoutWrite(chunk, ...(args as []));
   } as typeof process.stdout.write;
 

@@ -1,5 +1,4 @@
-import { enableLogPersistence } from './lib/logPersistence.js';
-enableLogPersistence();
+import './lib/logSetup.js';
 
 import express from 'express';
 import dotenv from 'dotenv';
@@ -39,8 +38,10 @@ app.use((req, res, next) => {
     res.on('finish', () => {
         const duration = Date.now() - start;
         const status = res.statusCode;
-        const level = status >= 400 ? '⚠' : '→';
-        console.log(`${level} ${req.method} ${req.path} ${status} ${duration}ms`);
+        const line = `${status >= 400 ? '⚠' : '→'} ${req.method} ${req.path} ${status} ${duration}ms`;
+        if (status >= 500) console.error(line);
+        else if (status >= 400) console.warn(line);
+        else console.log(line);
     });
     next();
 });
@@ -203,6 +204,12 @@ if (process.env.NODE_ENV === 'development') {
 // ============================================================================
 // SERVER SETUP
 // ============================================================================
+
+// A crash prints its stack outside the logger, with no task fields. This line names
+// the tasks that the crash stops, so their records can be found by trace id.
+process.on('uncaughtExceptionMonitor', (error, origin) => {
+    console.error(`Crash (${origin}). Running tasks: ${taskManager.describeRunningTasks() || 'none'}.`, error);
+});
 
 // Handle graceful shutdown
 process.on('SIGTERM', async () => {

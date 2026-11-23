@@ -35,6 +35,8 @@ type TaskTraceOptions = {
     input: unknown;
     callbackUrl: string;
     taskId: string;
+    /** The run's trace id, when the caller already made one; a new one otherwise. */
+    traceId?: string;
 };
 
 /** Run a task as one telemetry run, so every sink sees it under a single trace id. */
@@ -44,6 +46,7 @@ export function runWithTaskTrace<R>(options: TaskTraceOptions, fn: () => Promise
         taskType: options.taskType,
         taskVersion: options.version ?? null,
         taskId: options.taskId,
+        traceId: options.traceId,
         meeting: meeting !== 'unknown' ? meeting : undefined,
         env: envFromProcess(),
         input: options.input,
