@@ -322,7 +322,7 @@ docker compose logs --tail=200 pgsync
 
 ### Crash check
 
-A crashed daemon is back within seconds, so `docker compose ps` shows it running. `scripts/check-pgsync.sh` compares the container's restart count and start time with its previous run, and scans the log written since then. It posts to `ALERT_WEBHOOK_URL`, the same webhook as the WAL monitor, and exits 2 for a crash or a stopped daemon, 1 for errors in the log. Install it as a cron job next to the WAL monitor:
+A crashed daemon is back within seconds, so `docker compose ps` shows it running. `scripts/check-pgsync.sh` compares the container's restart count and start time with its previous run, and scans the log written since then. It posts to `ALERT_WEBHOOK_URL`, the same webhook as the WAL monitor, and exits 2 for a crash or a stopped daemon, 1 for errors in the log. A restart alert also says when Postgres last started. If the database restarted since the previous run, as it does during DigitalOcean's weekly maintenance window or a failover, the alert title says so. Install it as a cron job next to the WAL monitor:
 
 ```bash
 */10 * * * * cd /root/opencouncil-tasks && ./scripts/check-pgsync.sh >> logs/pgsync-check.log 2>&1

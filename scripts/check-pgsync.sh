@@ -45,6 +45,17 @@ send_alert() {  # severity, title, message; fails when the webhook does not acce
     || { echo "[$NOW] could not send the alert to the webhook"; return 1; }
 }
 
+# A restart of Postgres itself (DigitalOcean maintenance, a failover) drops
+# PGSync's connections and crashes it. Ask the database, with the daemon's
+# own PG_URL, when it started (seconds since the epoch).
+db_started_epoch() {
+  timeout 30 docker exec "$CONTAINER" python -c '
+import os, psycopg2
+cur = psycopg2.connect(os.environ["PG_URL"], connect_timeout=10).cursor()
+cur.execute("select extract(epoch from pg_postmaster_start_time())::bigint")
+print(cur.fetchone()[0])' 2>/dev/null
+}
+
 if ! info=$(docker inspect -f '{{.RestartCount}} {{.State.Running}} {{.State.StartedAt}}' "$CONTAINER" 2>/dev/null); then
   echo "[$NOW] CRITICAL: container $CONTAINER does not exist"
   send_alert critical "🚨 PGSync daemon missing" "Container \`$CONTAINER\` does not exist." || exit 3
@@ -73,8 +84,21 @@ if [ "$running" != true ]; then
   send_alert critical "🚨 PGSync daemon down" "\`$CONTAINER\` is not running. Last error: ${last_error:-none in the log since $last_check}" || sent=false
   status=2
 elif [ "$restarts" -gt "$last_restarts" ] || [ "$started" != "$last_started" ]; then
-  echo "[$NOW] CRITICAL: $CONTAINER restarted (restart count $last_restarts -> $restarts, started $started)"
-  send_alert critical "🚨 PGSync daemon restarted" "\`$CONTAINER\` restarted since $last_check (restart count $last_restarts → $restarts). A crash-and-restart re-reads its checkpoint, and changes during the restart can be lost. Last error: ${last_error:-none in the log}" || sent=false
+  title="🚨 PGSync daemon restarted"
+  db_started=
+  if db_epoch=$(db_started_epoch) && [[ "$db_epoch" =~ ^[0-9]+$ ]]; then
+    db_started=$(date -u -d "@$db_epoch" +%Y-%m-%dT%H:%M:%SZ)
+    if [ "$db_epoch" -gt "$(date -u -d "$last_check" +%s)" ]; then
+      title="🚨 PGSync daemon restarted after a database restart"
+      db_note="**The database restarted at $db_started** (DigitalOcean maintenance or a failover). "
+    else
+      db_note="The database has been up since $db_started. "
+    fi
+  else
+    db_note="Could not read the database start time. "
+  fi
+  echo "[$NOW] CRITICAL: $CONTAINER restarted (restart count $last_restarts -> $restarts, started $started, database started ${db_started:-unknown})"
+  send_alert critical "$title" "\`$CONTAINER\` restarted since $last_check (restart count $last_restarts → $restarts). ${db_note}A crash-and-restart re-reads its checkpoint, and changes during the restart can be lost. Last error: ${last_error:-none in the log}" || sent=false
   status=2
 fi
 if [ "$error_count" -gt 0 ] && [ "$status" = 0 ]; then
