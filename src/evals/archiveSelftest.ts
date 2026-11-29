@@ -1,3 +1,5 @@
+import fs from 'fs';
+import { fileURLToPath } from 'url';
 import type { ArchiveStore } from '../lib/archive/store.js';
 
 export type Check = { name: string; ok: boolean; detail?: string; fix?: string };
@@ -11,7 +13,18 @@ export type SelftestConfig = {
     publish: ArchiveStore | null;
     /** Resolves when the model key answers; spends nothing. */
     model: () => Promise<void>;
+    /** The process environment, to catch two .env lines run together. */
+    env?: Record<string, string | undefined>;
 };
+
+/** The variables this project reads, as .env.example lists them, set or commented out; null when it can't be read. */
+function projectVariables(): string[] | null {
+    try {
+        return [...fs.readFileSync(fileURLToPath(new URL('../../.env.example', import.meta.url)), 'utf8').matchAll(/^\s*#?\s*([A-Z][A-Z0-9_]*)=/gm)].map(m => m[1]);
+    } catch {
+        return null;
+    }
+}
 
 const SETUP = 'docs/evals.md#setting-up';
 const ACCESS = 'docs/evals.md#getting-access';
@@ -44,6 +57,14 @@ async function check(name: string, fix: string | ((e: unknown) => string), fn: (
 /** Everything an engineer's machine needs to replay production's runs and share evidence, one check each. */
 export async function runSelftest(cfg: SelftestConfig): Promise<Check[]> {
     const checks: Check[] = [];
+
+    // A .env line that lost its newline puts the next variable's assignment inside this value, so that variable is never set.
+    // Only names the project reads count: a base64 secret's padding looks like an assignment too.
+    const names = cfg.env ? projectVariables() : null;
+    const glued = names ? Object.entries(cfg.env ?? {}).filter(([, v]) => v !== undefined && names.some(n => v.includes(`${n}=`))).map(([k]) => k) : [];
+    if (glued.length) {
+        checks.push({ name: '.env lines', ok: false, detail: `${glued.join(', ')} hold${glued.length === 1 ? 's' : ''} another assignment`, fix: 'two lines in .env are run together: put the second on its own line' });
+    }
 
     checks.push(await check(`write ${cfg.write.url}`, `ARCHIVE_URL must be a writable file:// directory or bucket (${SETUP})`, () => probe(cfg.write)));
 

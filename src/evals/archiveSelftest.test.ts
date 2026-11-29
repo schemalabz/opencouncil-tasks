@@ -53,6 +53,24 @@ describe('runSelftest', () => {
         expect(read.fix).toMatch(/read grant/);
     });
 
+    it('catches two .env lines run together, naming only the variable', async () => {
+        const env = { BATCH_FIRST_PHASE1: 'trueARCHIVE_URL=s3://bucket', ARCHIVE_URL: 'file:///x', CALLBACK: 'https://x/y?token=abc' };
+        const checks = await runSelftest({ write: tmpStore(), reads: [], publish: null, model, env });
+        expect(byName(checks, /\.env/)).toEqual([expect.objectContaining({ ok: false, detail: 'BATCH_FIRST_PHASE1 holds another assignment' })]);
+    });
+
+    it('does not mistake a padded base64 secret for a second assignment', async () => {
+        const env = { MUX_TOKEN_SECRET: 'dGhpc2lzYVNFQ1JFVA==' };
+        const checks = await runSelftest({ write: tmpStore(), reads: [], publish: null, model, env });
+        expect(byName(checks, /\.env/)).toEqual([]);
+    });
+
+    it('catches a project variable glued onto a URL, naming only the holder', async () => {
+        const env = { ARCHIVE_S3_ENDPOINT: 'https://fra1.digitaloceanspaces.comARCHIVE_S3_KEY=abc' };
+        const checks = await runSelftest({ write: tmpStore(), reads: [], publish: null, model, env });
+        expect(byName(checks, /\.env/)).toEqual([expect.objectContaining({ ok: false, detail: 'ARCHIVE_S3_ENDPOINT holds another assignment' })]);
+    });
+
     it('reports a model key that does not answer', async () => {
         const checks = await runSelftest({ write: tmpStore(), reads: [], publish: null, model: async () => { throw new Error('401 invalid x-api-key'); } });
         const m = byName(checks, /model/)[0];

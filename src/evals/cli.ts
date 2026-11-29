@@ -196,6 +196,7 @@ export function registerEvalCommands(program: Command): void {
                 ...publishTargets(),
                 reads: readArchiveUrls().map(u => openArchive(u)),
                 model: async () => { await new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY }).models.list({ limit: 1 }); },
+                env: process.env,
             });
             console.log(formatChecks(checks, store.url));
             if (checks.some(c => !c.ok)) process.exitCode = 1;
