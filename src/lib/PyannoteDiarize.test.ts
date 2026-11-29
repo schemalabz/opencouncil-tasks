@@ -1,14 +1,16 @@
 import { afterEach, beforeAll, describe, it, expect, vi } from 'vitest';
 import { inspect } from 'node:util';
 import { Router } from 'express';
-import PyannoteDiarizer, { isValidMatch, PLACEHOLDER_VOICEPRINT_LABEL, PYANNOTE_ERROR_FIELD_MAX_CHARS, PyannoteHttpError, pickDiarizationTimeline } from './PyannoteDiarize.js';
+import PyannoteDiarizer, { isValidMatch, PLACEHOLDER_VOICEPRINT_LABEL, PYANNOTE_ERROR_FIELD_MAX_CHARS, PyannoteHttpError, pickDiarizationTimeline, type IdentifyResponse } from './PyannoteDiarize.js';
 import { CallbackServer } from './CallbackServer.js';
+import { getRunState, runWithRunState } from './telemetry/context.js';
 import { Diarization } from '../types.js';
 
 // The module reads its settings when it loads. No test reaches the address: fetch is a stub.
 vi.hoisted(() => {
     process.env.PYANNOTE_DIARIZE_API_URL = 'http://pyannote.invalid';
     process.env.PYANNOTE_API_TOKEN = 'test-token';
+    process.env.PYANNOTE_MAX_CONCURRENT_DIARIZATIONS = '2';
     process.env.MOCK_PYANNOTE = 'false';
 });
 
@@ -233,6 +235,40 @@ describe('PyannoteDiarizer', () => {
                 expect(line).not.toContain('/callback/');
                 expect(line).not.toMatch(/V{20}/);
             }
+        });
+    });
+
+    describe('queue', () => {
+        it("starts a queued request in its caller's context, not in that of the request that freed the slot", async () => {
+            vi.spyOn(console, 'log').mockImplementation(() => { });
+            const diarizer = new PyannoteDiarizer();
+            const started: string[] = [];
+            const releases: Array<() => void> = [];
+            vi.spyOn(diarizer as unknown as { identifySegment: (audioUrl: string) => Promise<IdentifyResponse> }, 'identifySegment')
+                .mockImplementation(async (audioUrl: string) => {
+                    started.push(`${audioUrl} in ${getRunState()?.run.taskId}`);
+                    await new Promise<void>(resolve => releases.push(resolve));
+                    return { jobId: audioUrl, status: 'succeeded', output: { identification: [], voiceprints: [], diarization: [] } } as unknown as IdentifyResponse;
+                });
+            const inTask = (taskId: string, count: number) => runWithRunState(
+                { run: { traceId: taskId.repeat(32), taskType: 'transcribe', taskVersion: 1, taskId, env: 'development', startedAt: '' }, phases: [], calls: [] },
+                () => Promise.all(Array.from({ length: count }, (_, i) => diarizer.identifySingle(`${taskId}${i}`, []))),
+            );
+            const settle = () => new Promise(resolve => setTimeout(resolve, 10));
+
+            // Task A fills both slots; task B's one request waits in the queue.
+            const a = inTask('a', 2);
+            const b = inTask('b', 1);
+            await settle();
+            expect(started).toEqual(['a0 in a', 'a1 in a']);
+
+            releases[0]();
+            await settle();
+            expect(started).toContain('b0 in b');
+
+            releases.slice(1).forEach(release => release());
+            await settle();
+            await Promise.all([a, b]);
         });
     });
 });

@@ -1,3 +1,4 @@
+import { AsyncResource } from 'node:async_hooks';
 import dotenv from 'dotenv';
 import { CallbackServer } from './CallbackServer.js';
 import { Diarization, DiarizationSpeaker, DiarizeResult, Voiceprint } from '../types.js';
@@ -76,6 +77,8 @@ type IdentifyRequest = {
     voiceprints: Voiceprint[];
     resolve: (response: IdentifyResponse) => void;
     reject: (error: Error) => void;
+    /** The caller's async context: the queue may start the request from another task's. */
+    scope: AsyncResource;
 }
 
 type VoiceprintResponse = PyannoteResponse & {
@@ -184,6 +187,7 @@ export default class PyannoteDiarizer {
                 voiceprints,
                 resolve,
                 reject,
+                scope: new AsyncResource('PyannoteIdentify'),
             });
             this.processQueue();
         });
@@ -240,15 +244,18 @@ export default class PyannoteDiarizer {
             return;
         }
 
-        console.log(`Processing diarization queue of length ${this.queue.length}`);
         this.activeDiarizations++;
         const request = this.queue.shift()!;
 
         try {
-            const response = await this.identifySegment(request.audioUrl, request.voiceprints);
-            request.resolve(response);
-        } catch (error) {
-            request.reject(error as Error);
+            await request.scope.runInAsyncScope(async () => {
+                console.log(`Processing diarization queue of length ${this.queue.length + 1}`);
+                try {
+                    request.resolve(await this.identifySegment(request.audioUrl, request.voiceprints));
+                } catch (error) {
+                    request.reject(error as Error);
+                }
+            });
         } finally {
             this.activeDiarizations--;
             this.processQueue();
