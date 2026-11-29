@@ -32,7 +32,7 @@ npm test                              # unit tests (vitest)
 
 ## Debugging and evaluating LLM calls
 
-Every task run is archived with every call's verbatim request and response (`ARCHIVE_URL`), and also traced to Langfuse and PostHog when configured — see [docs/evals.md](./docs/evals.md) and [docs/observability.md](./docs/observability.md). Debug LLM behavior from the run, not from logs. The `runs` commands read the archive.
+Every task run is archived with every call's verbatim request and response (`ARCHIVE_URL`), and also traced to Langfuse and PostHog when configured — see [docs/evals.md](./docs/evals.md) and [docs/observability.md](./docs/observability.md). Debug LLM behavior from the run, not from logs. The `runs` commands read the archive. Access and setup (a key, `.env`, `eval archive selftest`): [docs/evals.md#access-and-setup](./docs/evals.md#access-and-setup).
 
 ```bash
 npm run cli -- runs list --task summarize --meeting <cityId/meetingId>  # find runs

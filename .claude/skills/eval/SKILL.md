@@ -9,6 +9,8 @@ allowed-tools: Bash, Read, Edit, Write
 
 Read [docs/evals.md](../../../docs/evals.md) first: tiers, suites, variants, gates, failure modes. All commands are `npx tsx src/cli.ts …` inside `nix develop`. Set `--budget-usd` on every live command and report spend.
 
+**First, `eval archive selftest`.** Every ✓ means production's runs can be replayed from here. A ✗ prints its fix; if it is access, stop and report what's missing ([Getting access](../../../docs/evals.md#getting-access)). Testing a change against production runs: [the playbook](../../../docs/evals.md#testing-a-change-against-production-runs).
+
 ## Never
 
 - Merge, push or deploy. A PR with the gate result is where you stop.
@@ -17,13 +19,14 @@ Read [docs/evals.md](../../../docs/evals.md) first: tiers, suites, variants, gat
 - Downgrade a tier without writing why.
 - Judge a change from one run. Compare runs of a suite.
 - Add a script for what the framework should do. Extend the suite or the command.
+- Fetch or replay recordings with a script when an archive can't be read, or use Langfuse traces in their place. Report the missing access instead.
 
 ## Evaluate a change (model, prompt, code path)
 
 1. Write the variant: `evals/variants/<name>.yaml` with per-label overrides, or a prompt/code change on a branch.
 2. Iterate on dev, cheaply: `eval run <suite> --variant production --split dev --reps 2` once, then your variant. For one phase, run its suite (`summarize.contributions`, `summarize.context`, `agenda.extraction`, `agenda.context`, `fix.transcript`) with `--split all`: it replays the recorded meetings with only that phase live (`--replay --no-live` checks the plumbing for $0). Its scores are change against the recording, so follow a structural difference with `eval review build pairwise`.
 3. `eval compare <suite> <runA> <runB>`. Read the clusters, not only the totals: a significant change concentrated in one body is a finding about that body.
-4. Final: both variants on `--split all`, then `eval gate`. PASS → open a PR containing the gate output, the cost per attempt, and the compare table. FAIL → report which fields and clusters, and stop.
+4. Final: both variants on `--split all`, then `eval gate`. PASS → `eval publish` both runs, then open a PR containing the gate output, the cost per attempt, the compare table and the run ids. FAIL → report which fields and clusters, and stop.
 
 **Ends at:** human merges the PR.
 

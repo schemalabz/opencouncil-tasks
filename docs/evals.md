@@ -81,6 +81,79 @@ npx tsx src/cli.ts eval status                                                # 
 5. For quality, not just change: `eval review build pairwise --suite summarize.contributions --run <runA> --run <runB>` and `eval review open <batchId>`; a person picks the better output, blind.
 6. A prompt change makes the old recordings stale for every later call: re-record the cases' meetings with `eval task run summarize … --env development` and rebuild them with `eval cases from-run`.
 
+## Access and setup
+
+Production runs are recorded in production's archive bucket. Replaying them is how a change to a task is tested, so an engineer (and their agent) needs read access to it before anything else.
+
+### Getting access
+
+Ask an admin of the Schema Labs DigitalOcean account for a **Spaces access key** with two grants:
+
+| Bucket | Grant | What for |
+| --- | --- | --- |
+| `opencouncil-tasks-archive` | Read | Production's runs and response cache. Never written by engineers. |
+| `opencouncil-tasks-eval` | Read/Write | The team's bucket: what engineers publish. |
+
+*For the admin:* DigitalOcean console → Spaces Object Storage → Access Keys → Create Access Key → limited access, the two buckets with the grants above, named after the engineer. Send the key and secret privately. Production and staging servers keep their own keys.
+
+### Setting up
+
+In `.env` (the full list is in `.env.example`):
+
+```bash
+ARCHIVE_URL=file://./data/archive        # your archive: everything you run is written here
+ARCHIVE_READ_URLS=s3://opencouncil-tasks-eval,s3://opencouncil-tasks-archive
+ARCHIVE_PUBLISH_URL=s3://opencouncil-tasks-eval
+ARCHIVE_S3_ENDPOINT=https://fra1.digitaloceanspaces.com
+ARCHIVE_S3_KEY=…                          # the key above
+ARCHIVE_S3_SECRET=…
+TELEMETRY_SINKS=archive                   # Langfuse and PostHog are production's
+ANTHROPIC_API_KEY=…
+```
+
+Then check it:
+
+```bash
+npx tsx src/cli.ts eval archive selftest
+```
+
+Every line should read ✓, including `s3://opencouncil-tasks-archive refuses writes`. A ✗ prints its fix. `scripts/archive-minio.sh shared` rehearses the same setup offline on a local MinIO (`eval "$(scripts/archive-minio.sh env-shared)"`).
+
+### Without access
+
+Typecheck, unit tests, live `eval task run` with a request file, and `file://` archives all work without a key. Production's runs can't be read or replayed. **An agent without access stops and reports the access it needs.** Langfuse traces are not a substitute: they hold a summary of each run's input and are never replayable, and a script that fetches or replays recordings duplicates what `eval task run --cassette` does.
+
+### Where runs are recorded
+
+| | Archive | Langfuse | PostHog |
+| --- | --- | --- | --- |
+| Holds | every call's full request and response, the run's input and result | each call's prompts and output, the run's input as a summary (scalars and counts) | each call's messages (system prompt as a hash), tokens, cost; check verdicts |
+| Since | Oct 30, 2026 for production | Aug 14, 2026 | – |
+| Replayable | yes | no (`eval archive import-langfuse` copies traces in, still not replayable) | no |
+| For | replay, `runs`, evals | reading a trace | metrics and alerts |
+
+The archive is read in layers: your own archive first, then each of `ARCHIVE_READ_URLS` in order. Writes only ever go to your own. Inside an archive, runs sit under their environment: `production/`, `staging/`, `development/` (`eval task run`), `eval/` (suite runs).
+
+### Publishing
+
+What you run stays on your machine until you publish it. Publish:
+
+- the runs a PR cites as evidence, so a reviewer can open them: `eval publish <suite> <runId…>`, or `eval publish --trace <traceId…>` for single task runs;
+- a review batch a colleague should see, or a PR cites: `eval publish --review <batchId>`. A published batch is for reading: the person who built it answers it, and publishes it again to share the answers;
+- the recording a committed case replays. `eval cases from-run` does this itself: a recording only your machine holds is published before the case is written.
+
+Everything else stays local. Publishing copies a task run complete (its run file without the callback token, the blobs and responses it needs) and records who first published it and when; repeating it copies only what changed.
+
+### Testing a change against production runs
+
+1. Find runs: `runs list --task <task> --env production --since 14`. `runs show <traceId>` lists its calls and their labels.
+2. Baseline, $0: `eval task run <task> --cassette <traceId> --replay` reproduces production's run from its recording (the recorded request is used; no request file needed). This playbook is for tasks whose work is LLM calls: a cassette answers only those, so a run with none to replay (transcribe and the other media tasks, a run imported from Langfuse) is refused rather than run live.
+3. Your change on a branch, live only where it changed: `eval task run <task> --cassette <traceId> --replay --live '<label>:*' --budget-usd 2`, e.g. `--live 'speaker-identification:*'` for fixTranscript.
+4. More than a few runs: `eval cases from-run <suite> <traceId…>` makes them cases, then `eval run <suite> --variant production --split all --replay --live '<label>:*'` on both branches and `eval compare`.
+5. `eval publish` what the PR cites, and name the run ids in it.
+
+If `selftest` says production's bucket can't be read: stop here and ask for access.
+
 ## The pieces
 
 | Piece | Lives in | What it is |
@@ -93,8 +166,8 @@ npx tsx src/cli.ts eval status                                                # 
 | Variant | `evals/variants/*.yaml` | What to change: per-label model, effort or max-tokens overrides. `production` changes nothing. |
 | Gate | `evals/gates/<suite>.yaml` | The thresholds a variant must meet against the baseline to ship. |
 | Failure mode | `evals/failure-modes/FM-xxxx-*.yaml` | A named way to go wrong, its boundary, a detector, and cases the detector must and must not fire on. |
-| Candidate | archive `candidates/<suite>/…` | A proposed case value or failure-mode occurrence, with the signal that produced it. Reaches git only through a review batch. |
-| Review batch | archive `reviews/<batchId>/` | Items for a person to settle (`batch.json`), the page (`page.html`) and the submitted decisions (`results.json`). `open → submitted → applied`. |
+| Candidate | your archive, `candidates/<suite>/…` | A proposed case value or failure-mode occurrence, with the signal that produced it. Reaches git only through a review batch. |
+| Review batch | your archive, `reviews/<batchId>/` (`eval publish --review` shares one) | Items for a person to settle (`batch.json`), the page (`page.html`) and the submitted decisions (`results.json`). `open → submitted → applied`. |
 
 ### Truth tiers
 
@@ -111,7 +184,7 @@ Holdout scores are hidden by default (`--show-holdout` reveals them). Tune on de
 
 ```bash
 npx tsx src/cli.ts eval task run <task> --request req.json --env development --budget-usd 2
-npx tsx src/cli.ts eval task run <task> --request req.json --env eval --cassette <traceId>   # replay, no network
+npx tsx src/cli.ts eval task run <task> --cassette <traceId> --replay                      # replay a recorded run's LLM calls, its own request
 npx tsx src/cli.ts eval task run <task> --request req.json --override 'decision-reading.model=claude-haiku-5-5'
 ```
 
@@ -227,8 +300,10 @@ npx tsx src/cli.ts runs call <traceId> '#1' -p request -x       # one call, prom
 
 | Variable | Purpose |
 | --- | --- |
-| `ARCHIVE_URL` | `s3://bucket` or `file:///path`. Unset, nothing is archived and no responses are stored (a server must not fill its own disk); `eval` commands then default to `archive/` under the data dir. `ARCHIVE_S3_ENDPOINT` / `ARCHIVE_S3_KEY` / `ARCHIVE_S3_SECRET` for S3-compatible storage, falling back to the `DO_SPACES_*` credentials. `scripts/archive-minio.sh start` runs a local MinIO. |
-| `TELEMETRY_SINKS` | Comma list of `archive`, `langfuse`, `posthog` (default: all three; each is a no-op without its credentials). |
+| `ARCHIVE_URL` | Where this process writes: `s3://bucket` or `file:///path`. Unset, a server archives nothing and stores no responses (it must not fill its own disk); `eval` commands then default to `archive/` under the data dir. `ARCHIVE_S3_ENDPOINT` / `ARCHIVE_S3_KEY` / `ARCHIVE_S3_SECRET` for S3-compatible storage; without `ARCHIVE_READ_URLS` they fall back to the `DO_SPACES_*` credentials. `scripts/archive-minio.sh start` runs a local MinIO. |
+| `ARCHIVE_READ_URLS` | Comma list of archives read beneath `ARCHIVE_URL` and never written (see [Setting up](#setting-up)). Needs `ARCHIVE_S3_KEY`. Empty means none: work offline. |
+| `ARCHIVE_PUBLISH_URL` | Where `eval publish` and `eval cases from-run` share runs: the team bucket. |
+| `TELEMETRY_SINKS` | Comma list of `archive`, `langfuse`, `posthog` (default: all three; each is a no-op without its credentials). Engineers use `archive`: Langfuse and PostHog hold production's traces and alerts. |
 | `LANGFUSE_*` | See [observability.md](./observability.md). |
 | `POSTHOG_PROJECT_TOKEN`, `POSTHOG_HOST` | PostHog ingestion (the `phc_` token). `eval sync` and `eval telemetry verify` also need `POSTHOG_PERSONAL_API_KEY`, `POSTHOG_PROJECT_ID`, `POSTHOG_API_HOST`. |
 | `DISCORD_ALERT_WEBHOOK` | The Discord webhook `eval sync` points the PostHog alert destination at. |
