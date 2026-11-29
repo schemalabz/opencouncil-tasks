@@ -23,7 +23,7 @@ import { aiChat, formatUsage, HAIKU_MODEL } from './lib/ai.js';
 import { taskManager } from './lib/TaskManager.js';
 import { isObservabilityEnabled, withPhaseSpan } from './lib/observability.js';
 import { listRuns, fetchRun } from './lib/runs/fetch.js';
-import { openArchive } from './lib/archive/store.js';
+import { archiveBanner, openArchive } from './lib/archive/store.js';
 import { flushTelemetry } from './lib/telemetry/telemetry.js';
 import type { RunEnv } from './lib/telemetry/context.js';
 import { showRun } from './lib/runs/show.js';
@@ -1319,6 +1319,14 @@ program
     });
 
 registerEvalCommands(program);
+// stderr, so JSON output on stdout stays parseable.
+for (const name of ['runs', 'eval']) program.commands.find(c => c.name() === name)?.hook('preAction', () => {
+    try {
+        console.error(archiveBanner());
+    } catch (e) {
+        program.error(`archive: misconfigured: ${e instanceof Error ? e.message : e}`);
+    }
+});
 // The callback server above keeps the process alive; eval commands don't close it themselves.
 program.commands.find(c => c.name() === 'eval')?.hook('postAction', () => { server.close(); });
 // Sinks buffer (archive ad-hoc calls, PostHog events); a CLI process exits right after its action.

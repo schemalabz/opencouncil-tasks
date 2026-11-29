@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { archiveKeys, configuredArchive, fsStore, layeredStore, openArchive, s3Store, type ArchiveStore, type S3Like } from './store.js';
+import { archiveBanner, archiveKeys, configuredArchive, fsStore, layeredStore, openArchive, s3Store, type ArchiveStore, type S3Like } from './store.js';
 
 async function collect(iter: AsyncIterable<string>): Promise<string[]> {
     const out: string[] = [];
@@ -214,6 +214,21 @@ describe('archive configuration', () => {
         process.env.ARCHIVE_READ_URLS = '';
         expect(openArchive().url).toBe('file:///tmp/offline-cfg');
         expect(configuredArchive()?.url).toBe('file:///tmp/offline-cfg');
+    });
+
+    it('says in its banner which archives answer, and when none is shared', () => {
+        process.env.ARCHIVE_URL = 'file:///tmp/banner-cfg';
+        expect(archiveBanner()).toBe("archive: file:///tmp/banner-cfg (no shared archives configured, so production's runs can't be read from here: see docs/evals.md#setting-up)");
+        process.env.ARCHIVE_READ_URLS = 's3://prod-banner';
+        process.env.ARCHIVE_S3_KEY = 'k';
+        expect(archiveBanner()).toBe('archive: file:///tmp/banner-cfg (+ read: s3://prod-banner)');
+    });
+
+    // A banner line in its place lets the command go on with sinks that record nothing.
+    it('throws instead of printing a banner when the archive cannot be opened', () => {
+        process.env.ARCHIVE_URL = 'file:///tmp/banner-half';
+        process.env.ARCHIVE_READ_URLS = 's3://prod-banner-half';
+        expect(() => archiveBanner()).toThrow(/ARCHIVE_S3_KEY/);
     });
 
     it('refuses the DO_SPACES fallback for shared archives', () => {

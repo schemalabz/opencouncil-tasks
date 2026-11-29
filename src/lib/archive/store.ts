@@ -233,6 +233,18 @@ export function layeredStore(write: ArchiveStore, reads: ArchiveStore[]): Layere
     };
 }
 
+/**
+ * The line every runs and eval command starts with, so no one has to guess which archive answered.
+ * Throws when the archive can't be opened: the archive sink swallows that error, so a command
+ * that went on would run and record nothing.
+ */
+export function archiveBanner(): string {
+    const url = openArchive().url;
+    return readArchiveUrls().length
+        ? `archive: ${url}`
+        : `archive: ${url} (no shared archives configured, so production's runs can't be read from here: see docs/evals.md#setting-up)`;
+}
+
 /** `ARCHIVE_READ_URLS`: archives read beneath `ARCHIVE_URL` and never written. Empty means none. */
 export function readArchiveUrls(): string[] {
     return (process.env.ARCHIVE_READ_URLS ?? '').split(',').map(u => u.trim()).filter(Boolean);
