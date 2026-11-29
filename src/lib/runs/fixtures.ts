@@ -31,6 +31,7 @@ export function makeRun(traceId: string, subjects: Subject[], extras?: Partial<S
             meeting: 'dev/test',
             version: 'test',
             env: 'development',
+            by: null,
             promptsHash: null,
             isError: false,
             isCancelled: false,

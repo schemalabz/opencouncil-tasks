@@ -8,6 +8,8 @@ export interface RunInfo {
     meeting: string | null;     // "cityId/meetingId"
     version: string | null;     // task version
     env: string | null;
+    /** Who started an eval or CLI run; null on server runs. */
+    by: string | null;
     promptsHash: string | null; // fingerprint of the distinct system prompts the run's calls used
     isError: boolean;
     isCancelled: boolean;

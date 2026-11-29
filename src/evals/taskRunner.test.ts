@@ -38,7 +38,7 @@ describe('runTask', () => {
         expect(liveCost([{ ...record, response: { ...record.response!, cacheHit: true } }]).usd).toBe(0);
 
         const archived = await readArchivedRun(out.traceId, store);
-        expect(archived?.run).toMatchObject({ taskType: 'devSlowTask', taskVersion: 7, env: 'eval', input: { iterations: 1 } });
+        expect(archived?.run).toMatchObject({ taskType: 'devSlowTask', taskVersion: 7, env: 'eval', input: { iterations: 1 }, by: expect.any(String) });
         expect(archived?.calls.map(c => c.callId)).toEqual(['c1']);
         expect(archived?.result).toEqual({ done: true });
     });

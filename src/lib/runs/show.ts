@@ -54,7 +54,7 @@ export async function showRun(traceId: string, store: ArchiveStore = openArchive
     const spend = callsCostUsd(calls);
 
     console.log(`${run.taskType}  ${run.traceId}`);
-    console.log(`  meeting:  ${run.meeting ?? '-'} | version: ${run.taskVersion ?? '-'} | env: ${run.env}`);
+    console.log(`  meeting:  ${run.meeting ?? '-'} | version: ${run.taskVersion ?? '-'} | env: ${run.env}${run.by ? ` | by: ${run.by}` : ''}`);
     console.log(`  started:  ${run.startedAt}`);
     console.log(`  latency:  ${duration(run.startedAt, outcome.endedAt)} | status: ${outcome.status} | cost: $${spend.usd.toFixed(3)} (${spend.live} live of ${calls.length} calls)`);
     if (outcome.error) console.log(`  error:    ${outcome.error}`);

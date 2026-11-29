@@ -8,6 +8,7 @@ import type { CallRecord } from '../../lib/llm/callRecord.js';
 import { BudgetExceededError, DEFAULT_POLICY, resolveOverrides, runWithCallPolicy, type CallPolicy } from '../../lib/llm/callPolicy.js';
 import { getRunState, type RunState } from '../../lib/telemetry/context.js';
 import { runWithTelemetry } from '../../lib/telemetry/telemetry.js';
+import { whoAmI } from '../../lib/whoAmI.js';
 import { readArchivedRun, type ArchivedRun } from '../../lib/telemetry/archiveSink.js';
 import { callsCostUsd } from '../../lib/pricing.js';
 import { canonicalJson } from '../../lib/llm/cacheKey.js';
@@ -111,7 +112,7 @@ export async function runSuite(opts: RunOptions): Promise<RunOutcome> {
     const onMiss = replay && opts.live === undefined ? suite.replay?.onMiss : undefined;
     const manifest: RunManifest = {
         runId, suite: opts.suite, variant: opts.variant, split: opts.split, reps: opts.reps, cases: cases.length,
-        caseSetSha: caseSetSha(cases), gitRef: git('rev-parse --short HEAD'), gitDirty: git('status --porcelain src evals') !== '',
+        caseSetSha: caseSetSha(cases), gitRef: git('rev-parse --short HEAD'), gitDirty: git('status --porcelain src evals') !== '', by: whoAmI(),
         startedAt: previous?.startedAt ?? new Date().toISOString(), spentUsd: budget.spentUsd, status: 'running',
         ...(replay && { replay: { live, ...(onMiss && { onMiss }) } }),
     };
@@ -163,7 +164,7 @@ export async function runSuite(opts: RunOptions): Promise<RunOutcome> {
             const meeting = (c.input as { meeting?: unknown } | null)?.meeting;
             const output = await runWithCallPolicy(policy, () => runWithTelemetry({
                 taskType: suite.task, taskVersion: null, taskId: `${runId}/${c.id}/${rep}`, env: 'eval',
-                input: request, eval: { runId, caseId: c.id, rep }, ...(typeof meeting === 'string' && { meeting }),
+                input: request, eval: { runId, caseId: c.id, rep }, by: whoAmI(), ...(typeof meeting === 'string' && { meeting }),
             }, () => { state = getRunState(); return suite.run(c, { variant: opts.variant, recorded, request }); }));
             const calls = state?.calls ?? [];
             // Tasks that handle subjects one at a time catch per-item failures: a replay miss or a

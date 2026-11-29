@@ -823,14 +823,14 @@ runsCommand
                 return;
             }
 
-            console.log(`TRACE ID${' '.repeat(28)} DATE${' '.repeat(13)} MEETING${' '.repeat(25)} VER  ENV          PROMPTS       COST`);
+            console.log(`TRACE ID${' '.repeat(28)} DATE${' '.repeat(13)} MEETING${' '.repeat(25)} VER  ENV          BY           PROMPTS       COST`);
             for (const run of runs) {
                 const cost = run.totalCost !== null ? `$${run.totalCost.toFixed(2)}` : '-';
                 const error = run.isError ? ' ⚠ error' : run.isCancelled ? ' ⊘ cancelled' : '';
                 console.log(
                     `${run.traceId.padEnd(36)} ${run.timestamp.slice(0, 16).padEnd(17)} ` +
                     `${(run.meeting ?? '-').padEnd(32)} ${(run.version ?? '-').padEnd(4)} ` +
-                    `${(run.env ?? '-').padEnd(12)} ${(run.promptsHash ?? '-').padEnd(13)} ${cost}${error}`
+                    `${(run.env ?? '-').padEnd(12)} ${(run.by ?? '-').slice(0, 12).padEnd(12)} ${(run.promptsHash ?? '-').padEnd(13)} ${cost}${error}`
                 );
             }
             const total = runs.reduce((sum, run) => sum + (run.totalCost ?? 0), 0);

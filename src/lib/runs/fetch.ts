@@ -18,6 +18,7 @@ export function toRunInfo(archived: ArchivedRun): RunInfo {
         meeting: run.meeting ?? null,
         version: run.taskVersion === null ? null : String(run.taskVersion),
         env: run.env,
+        by: run.by ?? null,
         promptsHash: systemHashes.length ? createHash('sha256').update(systemHashes.join('\n')).digest('hex').slice(0, 12) : null,
         isError: outcome.status === 'error',
         isCancelled: outcome.status === 'cancelled',

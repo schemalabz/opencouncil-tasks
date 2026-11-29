@@ -31,6 +31,8 @@ export type RunInfo = {
     env: RunEnv;
     input?: unknown;
     eval?: { runId: string; caseId: string; rep: number };
+    /** Who started an eval or CLI run (git user, else OS user); unset on server runs. */
+    by?: string;
     startedAt: string;
 };
 

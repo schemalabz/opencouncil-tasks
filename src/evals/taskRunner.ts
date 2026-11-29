@@ -3,6 +3,7 @@ import type { CallRecord } from '../lib/llm/callRecord.js';
 import { DEFAULT_POLICY, runWithCallPolicy, type CallPolicy } from '../lib/llm/callPolicy.js';
 import { getRunState, type RunEnv, type RunInfo, type RunState } from '../lib/telemetry/context.js';
 import { runWithTelemetry } from '../lib/telemetry/telemetry.js';
+import { whoAmI } from '../lib/whoAmI.js';
 import type { TaskName } from '../tasks/registry.js';
 import type { Task } from '../tasks/pipeline.js';
 import { callsCostUsd } from '../lib/pricing.js';
@@ -94,6 +95,7 @@ export async function runTask(name: TaskName, request: unknown, opts: TaskRunOpt
         env: opts.env,
         input: request,
         eval: opts.eval,
+        by: whoAmI(),
     }, async () => {
         const out = await task(withCallbackUrl(request, opts.meeting, taskId), opts.onProgress ?? (() => {}));
         state = getRunState();
