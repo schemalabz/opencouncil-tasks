@@ -1,6 +1,13 @@
-import { describe, expect, it } from 'vitest';
-import { runFromLangfuseTrace, traceFromRoot, type LangfuseTrace } from './langfuseImport.js';
+import { describe, expect, it, vi } from 'vitest';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { importLangfuseRuns, runFromLangfuseTrace, traceFromRoot, type LangfuseTrace } from './langfuseImport.js';
 import { cassetteFromCalls } from '../llm/cassette.js';
+import { archiveKeys, fsStore, layeredStore } from '../archive/store.js';
+
+const getMany = vi.fn();
+vi.mock('../observability.js', () => ({ getLangfuseClient: () => ({ api: { observations: { getMany } } }) }));
 
 const trace: LangfuseTrace = {
     id: '73a398db-aed8-494d-93d6-5cede0d29148',
@@ -79,5 +86,27 @@ describe('traceFromRoot', () => {
         const { state, outcome } = runFromLangfuseTrace({ ...root, observations: [{ id: 'p', type: 'SPAN', name: 'Phase 1', startTime: '2026-08-24T11:42:54.958Z', endTime: '2026-08-24T11:48:57.659Z' }] });
         expect(state.run).toMatchObject({ meeting: 'chania/aug24_2026', taskVersion: null });
         expect(outcome.endedAt).toBe('2026-08-24T11:48:57.659Z');
+    });
+});
+
+describe('importLangfuseRuns', () => {
+    it('skips a run a read archive already holds natively, writing nothing', async () => {
+        const traceId = '689b02bc23d64b4583b2aab529b1a9ee';
+        const dir = (name: string) => fs.mkdtempSync(path.join(os.tmpdir(), `lf-${name}-`));
+        const local = fsStore(dir('local')), production = fsStore(dir('production'));
+        await production.put(archiveKeys.traceIndex(traceId), 'production/calls/2026/11/20/summarize/x.jsonl.gz');
+        getMany.mockResolvedValue({
+            data: [{ id: 'root', traceId, type: 'SPAN', name: 'summarize', isRootObservation: true, startTime: '2026-11-20T08:47:16.975Z', environment: 'production' }],
+            meta: {},
+        });
+
+        const summary = await importLangfuseRuns(layeredStore(local, [production]), { env: 'production', sinceDays: 1 });
+
+        expect(summary).toMatchObject({ listed: 1, skipped: 1, imported: 0 });
+        // Only the listing call: the run's observations were never fetched.
+        expect(getMany).toHaveBeenCalledTimes(1);
+        const written: string[] = [];
+        for await (const k of local.list('')) written.push(k);
+        expect(written).toEqual([]);
     });
 });

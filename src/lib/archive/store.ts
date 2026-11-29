@@ -99,6 +99,10 @@ export function fsStore(dir: string): ArchiveStore {
 }
 
 function defaultArchiveS3Client(): S3Like {
+    // The media key would otherwise read (and write) shared archives without anyone choosing it.
+    if (readArchiveUrls().length && !process.env.ARCHIVE_S3_KEY) {
+        throw new Error('ARCHIVE_READ_URLS is set but ARCHIVE_S3_KEY/ARCHIVE_S3_SECRET are not: the DO_SPACES_* fallback is not used for shared archives (docs/evals.md#setting-up)');
+    }
     const endpoint = process.env.ARCHIVE_S3_ENDPOINT ?? process.env.DO_SPACES_ENDPOINT;
     return createSpacesClient({
         endpoint,
@@ -153,18 +157,113 @@ export function s3Store(bucket: string, client: S3Like = defaultArchiveS3Client(
     };
 }
 
+export interface LayeredArchiveStore extends ArchiveStore {
+    /** The first layer holding the key, write layer first; null when none does. */
+    whereIs(key: string): Promise<ArchiveStore | null>;
+}
+
+/** A layer that can't be read fails the call: treating it as empty would pass "couldn't look" off as "not there". */
+async function fromLayer<R>(layer: ArchiveStore, fn: () => Promise<R>): Promise<R> {
+    try {
+        return await fn();
+    } catch (error) {
+        throw wrapLayerError(layer, error);
+    }
+}
+
+/** A layer of a layered store couldn't be read, so a key it doesn't show may only be unseen. */
+export class ArchiveLayerError extends Error {
+    constructor(message: string, options: { cause: unknown }) {
+        super(message, options);
+        this.name = 'ArchiveLayerError';
+    }
+}
+
+function wrapLayerError(layer: ArchiveStore, error: unknown): ArchiveLayerError {
+    const message = error instanceof Error ? error.message : String(error);
+    // code/statusCode stay on the wrapper so callers that classify S3 errors still can.
+    const { code, statusCode } = (error ?? {}) as { code?: unknown; statusCode?: unknown };
+    return Object.assign(new ArchiveLayerError(`${layer.url}: ${message}`, { cause: error }), { code, statusCode });
+}
+
+/**
+ * Reads every layer, writes only the first. Layers share no keys except content-addressed
+ * blobs, which are identical by construction, and cached responses, which are separate
+ * samples under one cache key: the merged listing serves the earliest across layers.
+ */
+export function layeredStore(write: ArchiveStore, reads: ArchiveStore[]): LayeredArchiveStore {
+    const layers = [write, ...reads];
+    const whereIs = async (key: string): Promise<ArchiveStore | null> => {
+        for (const layer of layers) {
+            if (await fromLayer(layer, () => layer.exists(key))) return layer;
+        }
+        return null;
+    };
+    return {
+        url: reads.length ? `${write.url} (+ read: ${reads.map(r => r.url).join(', ')})` : write.url,
+        put: (key, body, contentType) => write.put(key, body, contentType),
+        async get(key) {
+            for (const layer of layers) {
+                const body = await fromLayer(layer, () => layer.get(key));
+                if (body) return body;
+            }
+            return null;
+        },
+        exists: async key => (await whereIs(key)) !== null,
+        whereIs,
+        async *list(prefix) {
+            // A merge of sorted iterators, so a caller that stops at the first key reads one page per layer.
+            const iterators = layers.map(layer => ({ layer, it: layer.list(prefix)[Symbol.asyncIterator]() }));
+            const next = async ({ layer, it }: (typeof iterators)[number]) => {
+                const r = await fromLayer(layer, () => it.next());
+                return r.done ? undefined : r.value;
+            };
+            const heads = await Promise.all(iterators.map(next));
+            let last: string | undefined;
+            for (;;) {
+                let min = -1;
+                heads.forEach((h, i) => { if (h !== undefined && (min === -1 || h < heads[min]!)) min = i; });
+                if (min === -1) return;
+                const key = heads[min]!;
+                if (key !== last) yield key;
+                last = key;
+                heads[min] = await next(iterators[min]);
+            }
+        },
+    };
+}
+
+/** `ARCHIVE_READ_URLS`: archives read beneath `ARCHIVE_URL` and never written. Empty means none. */
+export function readArchiveUrls(): string[] {
+    return (process.env.ARCHIVE_READ_URLS ?? '').split(',').map(u => u.trim()).filter(Boolean);
+}
+
 const opened = new Map<string, ArchiveStore>();
 
 /**
  * The archive that runs and responses are written to: only one set explicitly. The
  * file default suits reading on a dev machine, but a server writing every call to its
- * own disk would fill it.
+ * own disk would fill it. Read archives alone count: an engineer writes to the local
+ * default and reads the shared ones.
  */
 export function configuredArchive(): ArchiveStore | null {
-    return process.env.ARCHIVE_URL ? openArchive() : null;
+    return process.env.ARCHIVE_URL || readArchiveUrls().length ? openArchive() : null;
 }
 
+/** With no url: `ARCHIVE_URL` (or the local default), layered over `ARCHIVE_READ_URLS`. A url names one archive alone. */
 export function openArchive(url?: string): ArchiveStore {
+    if (url === undefined) {
+        const reads = readArchiveUrls();
+        if (reads.length) {
+            const write = process.env.ARCHIVE_URL ?? `file://${getDataDir()}/archive`;
+            const memo = `${write} + ${reads.join(',')}`;
+            const cached = opened.get(memo);
+            if (cached) return cached;
+            const store = layeredStore(openArchive(write), reads.map(r => openArchive(r)));
+            opened.set(memo, store);
+            return store;
+        }
+    }
     const resolved = url ?? process.env.ARCHIVE_URL ?? `file://${getDataDir()}/archive`;
     const cached = opened.get(resolved);
     if (cached) return cached;

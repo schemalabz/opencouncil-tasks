@@ -19,10 +19,11 @@ export type TaskRunOptions = {
 
 type AnyTasks = Record<string, { task: Task<unknown, unknown>; metadata: { version?: number } }>;
 
-// Errors raised by the call policy rather than the model. Tasks that handle documents one
-// at a time catch per-item failures and still succeed, which would turn a replay miss or a
-// spent budget into a quietly degraded result that then gets scored.
-const POLICY_ERRORS = new Set(['ReplayMissError', 'BudgetExceededError', 'UnpricedModelError']);
+// Errors raised by the call policy or the archive rather than the model. Tasks that handle
+// documents one at a time catch per-item failures and still succeed, which would turn a replay
+// miss, a spent budget or an unreadable archive layer into a quietly degraded result that then
+// gets scored.
+const POLICY_ERRORS = new Set(['ReplayMissError', 'BudgetExceededError', 'UnpricedModelError', 'ArchiveLayerError']);
 
 export function policyFailures(calls: CallRecord[]): CallRecord[] {
     return calls.filter(c => c.error && POLICY_ERRORS.has(c.error.class));
@@ -30,7 +31,7 @@ export function policyFailures(calls: CallRecord[]): CallRecord[] {
 
 export class PolicyErrorsInRunError extends Error {
     constructor(public readonly traceId: string, failed: CallRecord[], total: number) {
-        super(`${failed.length} of ${total} calls failed under the call policy (run ${traceId}); first: ${failed[0].error!.message}`);
+        super(`${failed.length} of ${total} calls failed under the call policy or the archive (run ${traceId}); first: ${failed[0].error!.message}`);
         this.name = 'PolicyErrorsInRunError';
     }
 }

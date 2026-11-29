@@ -3,7 +3,7 @@ import os from 'os';
 import path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { getResponse, putResponse, responseKey, responsePrefix, type StoredResponse } from './responseStore.js';
-import { fsStore } from '../archive/store.js';
+import { fsStore, layeredStore, type ArchiveStore } from '../archive/store.js';
 
 const stored = (cacheKey: string): StoredResponse => ({
     v: 1, cacheKey, callId: 'c1', recordedAt: '2026-10-11T00:00:00Z',
@@ -50,5 +50,25 @@ describe('responseStore', () => {
 
     it('returns null when nothing is recorded', async () => {
         expect(await getResponse('ef' + '3'.repeat(62), fsStore(archiveDir))).toBeNull();
+    });
+
+    // A shared layer that can't be read would otherwise send every call live and pay for it.
+    describe('when a store cannot be read', () => {
+        const denied: ArchiveStore = {
+            url: 's3://team-evals',
+            put: async () => {},
+            get: async () => null,
+            exists: async () => false,
+            async *list() { throw Object.assign(new Error('Access Denied'), { code: 'AccessDenied', statusCode: 403 }); },
+        };
+        const key = 'bb' + '5'.repeat(62);
+
+        it('fails when it is a layer of a layered store', async () => {
+            await expect(getResponse(key, layeredStore(fsStore(archiveDir), [denied]))).rejects.toThrow(/s3:\/\/team-evals.*Access Denied/);
+        });
+
+        it('treats it as a miss when it is a plain store', async () => {
+            expect(await getResponse(key, denied)).toBeNull();
+        });
     });
 });
