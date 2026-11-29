@@ -89,6 +89,13 @@ describe('traceFromRoot', () => {
     });
 });
 
+describe('runFromLangfuseTrace, callback token', () => {
+    it('drops the callback token a Langfuse trace recorded, keeping the meeting path', () => {
+        const { state } = runFromLangfuseTrace({ ...trace, input: { callbackUrl: 'https://opencouncil.gr/api/cities/athens/meetings/oct8_2026/taskStatuses/s1?token=secret', transcriptCount: 741 } });
+        expect(state.run.input).toEqual({ callbackUrl: 'https://opencouncil.gr/api/cities/athens/meetings/oct8_2026/taskStatuses/s1', transcriptCount: 741 });
+    });
+});
+
 describe('importLangfuseRuns', () => {
     it('skips a run a read archive already holds natively, writing nothing', async () => {
         const traceId = '689b02bc23d64b4583b2aab529b1a9ee';

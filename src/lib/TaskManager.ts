@@ -1,4 +1,5 @@
 import express from 'express';
+import { redactCallbackToken } from './telemetry/redact.js';
 import { randomUUID } from 'node:crypto';
 import { Task } from '../tasks/pipeline.js';
 import { TaskUpdate } from '../types.js';
@@ -437,7 +438,7 @@ export class TaskManager {
     }
 
     private async sendCallback(callbackUrl: string, update: CallbackPayload): Promise<void> {
-        console.log('Sending callback to ', callbackUrl);
+        console.log(`Sending ${update.status} callback to ${redactCallbackToken({ callbackUrl }).callbackUrl}`);
 
         // A terminal callback is the last word on a task: lose it and the task is
         // left looking like it is still running. Progress updates are superseded

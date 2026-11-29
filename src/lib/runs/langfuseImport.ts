@@ -7,6 +7,7 @@ import { getLangfuseClient } from '../observability.js';
 import { toRunEnv, type PhaseInfo, type RunEnv, type RunState } from '../telemetry/context.js';
 import type { RunOutcome } from '../telemetry/sink.js';
 import { runFileWrites } from '../telemetry/archiveSink.js';
+import { redactCallbackToken } from '../telemetry/redact.js';
 
 /** A Langfuse trace as the import reads it: built from the trace's root observation, plus its observations. */
 export type LangfuseTrace = {
@@ -155,7 +156,7 @@ export function runFromLangfuseTrace(trace: LangfuseTrace): { state: RunState; o
                 taskId: `langfuse-${trace.id}`,
                 meeting: tagValue(trace.tags, 'meeting'),
                 env: toRunEnv(trace.environment ?? 'production'),
-                input: trace.input,
+                input: redactCallbackToken(trace.input),
                 startedAt: trace.timestamp,
             },
             phases,
