@@ -1,4 +1,5 @@
 import { saveFailedCallback, removeFailedCallback } from './failedCallbackStore.js';
+import { writeToHostLog } from './logPersistence.js';
 import { extractMeetingId, taskStatusIdFromUrl } from '../utils.js';
 import { errorMessage } from './errorMessage.js';
 
@@ -8,6 +9,7 @@ export type DeliveryDeps = {
     post?: typeof postCallback;
     sleep?: (ms: number) => Promise<void>;
     save?: typeof saveFailedCallback;
+    hostLog?: typeof writeToHostLog;
 };
 
 /** One immediate attempt, then these waits between retries: ~4m15s in total. */
@@ -45,6 +47,7 @@ export const deliverTerminalCallback = async (
     const post = deps.post ?? postCallback;
     const sleep = deps.sleep ?? defaultSleep;
     const save = deps.save ?? saveFailedCallback;
+    const hostLog = deps.hostLog ?? writeToHostLog;
 
     const taskStatusId = taskStatusIdFromUrl(callbackUrl) ?? 'unknown';
     let attempts = 0;
@@ -83,21 +86,24 @@ export const deliverTerminalCallback = async (
     };
 
     // Both ways out of the loop end the same way: say why, try to keep the payload, and if
-    // even that failed put it in the log on the host — the last copy of the result.
+    // even that failed put it in app.log on the host — the last copy of the result.
     //
     // The URL goes in token and all, because that is the whole point: re-delivering by hand
     // means POSTing the payload back, and a result with no destination is only half a
-    // recovery. This is the one log line that carries the token, and the payload can hold a
-    // voiceprint; both are kept on purpose, for this rare double failure.
+    // recovery. The payload can hold a voiceprint. So the line goes to the host's file only,
+    // never to stdout, which the logs service ships (docs/logs.md).
     const giveUp = async (): Promise<void> => {
         console.error(`Callback for ${taskType} undeliverable after ${attempts} attempt(s): ${last.status ?? last.error}`);
         await persist();
         if (savedPath) return;
-        console.error(
-            `UNRECOVERABLE ${taskType} callback for ${extractMeetingId(callbackUrl)} (${taskStatusId}): neither ` +
-            `delivered nor persisted. Re-deliver by POSTing the payload below to its callbackUrl. ` +
-            JSON.stringify({ callbackUrl, payload })
+        const label = `${taskType} callback for ${extractMeetingId(callbackUrl)} (${taskStatusId})`;
+        const { kept, file } = await hostLog(
+            `UNRECOVERABLE ${label}: neither delivered nor persisted. Re-deliver by POSTing the payload ` +
+            `below to its callbackUrl. ${JSON.stringify({ callbackUrl, payload })}`
         );
+        console.error(kept
+            ? `UNRECOVERABLE ${label}: neither delivered nor persisted. The payload and its callbackUrl are in ${file} on the host: search it for "Re-deliver by POSTing".`
+            : `UNRECOVERABLE ${label}: neither delivered nor persisted, and ${file ?? 'app.log'} cannot be written either. The result is lost.`);
     };
 
     for (let i = 0; i <= RETRY_DELAYS_MS.length; i++) {
