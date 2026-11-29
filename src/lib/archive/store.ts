@@ -312,6 +312,8 @@ export const archiveKeys = {
     checksDay: (env: RunEnv, date: Date): string => `${env}/checks/${datePath(date)}/`,
     candidate: (suite: string, id: string): string => `candidates/${suite}/${id}.json`,
     review: (batchId: string, file: string): string => `reviews/${batchId}/${file}`,
+    /** Who shared a trace or review batch with the team, and when (eval runs keep theirs beside the manifest). */
+    published: (kind: 'traces' | 'reviews', id: string): string => `published/${kind}/${id}.json`,
     /** Pairwise preferences settled in one review batch, as JSONL. */
     preferences: (suite: string, batchId: string): string => `preferences/${suite}/${batchId}.jsonl`,
 };

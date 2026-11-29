@@ -1,7 +1,7 @@
 import fs from 'fs';
 import type { Command } from 'commander';
 import Anthropic from '@anthropic-ai/sdk';
-import { openArchive, readArchiveUrls } from '../lib/archive/store.js';
+import { layeredStore, openArchive, readArchiveUrls } from '../lib/archive/store.js';
 import { drainSpool } from '../lib/archive/spool.js';
 import { importLangfuseRuns } from '../lib/runs/langfuseImport.js';
 import { cassetteFromCalls } from '../lib/llm/cassette.js';
@@ -24,6 +24,8 @@ import { registerReviewCommands } from './reviewCommands.js';
 import { registerTelemetryCommands } from './telemetryCommands.js';
 import { settleMonitoring, startMonitoring } from './monitor/postTask.js';
 import { formatChecks, runSelftest } from './archiveSelftest.js';
+import { publishReview, publishRun, publishTrace, shareRecording, type PublishTally, type PublishTargets } from './publish.js';
+import { whoAmI } from '../lib/whoAmI.js';
 
 /** A meeting payload from a saved file, or from opencouncil's public endpoint for cityId/meetingId. */
 async function readMeetingPayload(ref: string, baseUrl: string): Promise<{ meeting: string; payload: unknown }> {
@@ -40,6 +42,14 @@ async function readMeetingPayload(ref: string, baseUrl: string): Promise<{ meeti
     const payload = await response.json() as { transcriptHiddenForReview?: boolean };
     if (payload.transcriptHiddenForReview) throw new Error(`${ref}: the transcript is hidden for review; the public endpoint returns it empty`);
     return { meeting: ref, payload };
+}
+
+/** This machine's archive and the team's, as eval publish and case promotion use them. */
+function publishTargets(): PublishTargets {
+    return {
+        write: openArchive(process.env.ARCHIVE_URL ?? `file://${getDataDir()}/archive`),
+        publish: process.env.ARCHIVE_PUBLISH_URL ? openArchive(process.env.ARCHIVE_PUBLISH_URL) : null,
+    };
 }
 
 export function registerEvalCommands(program: Command): void {
@@ -115,10 +125,13 @@ export function registerEvalCommands(program: Command): void {
             for (const traceId of traceIds) {
                 const recorded = await readArchivedRun(traceId);
                 if (!recorded) throw new Error(`No archived run with trace id ${traceId}`);
+                // The case is built first: a run that can't become one is not published.
                 const drafted = suite.caseFromRun(recorded, { meeting: o.meeting });
                 const found = locateCase(drafted.id);
                 const existing = found?.case;
                 const c = regenerateCase(drafted, existing);
+                const shared = await shareRecording(traceId, openArchive(), publishTargets(), { by: whoAmI() });
+                if (shared) console.log(shared);
                 const file = writeCase(c, found?.root);
                 const settled = Object.values(existing?.expect ?? {}).filter(settledByPerson).length;
                 console.log(`${existing ? 'updated' : 'wrote  '} ${file}  (${Object.keys(c.expect).length} expected fields, ${settled} kept as settled, cluster ${c.cluster}, ${c.split})`);
@@ -144,6 +157,33 @@ export function registerEvalCommands(program: Command): void {
             }
         });
 
+    evalCmd.command('publish [suite] [runIds...]')
+        .description('Share with the team (ARCHIVE_PUBLISH_URL) what a PR cites or a colleague should see: eval runs of a suite with their recorded task runs, single task runs (--trace), or review batches (--review). Copies from this machine\'s archive; safe to repeat')
+        .option('--trace <traceId...>', 'recorded task runs to share')
+        .option('--review <batchId...>', 'review batches to share, with the preferences they settled')
+        .option('--from <url>', 'archive to copy from (default: ARCHIVE_URL, this machine\'s)')
+        .option('--to <url>', 'archive to copy to (default: ARCHIVE_PUBLISH_URL)')
+        .action(async (suite: string | undefined, runIds: string[], o: { trace?: string[]; review?: string[]; from?: string; to?: string }) => {
+            const targets = publishTargets();
+            const from = o.from ? openArchive(o.from) : targets.write;
+            // A run replayed here references blobs that only the read archives hold.
+            const deps = o.from ? layeredStore(from, readArchiveUrls().map(u => openArchive(u))) : openArchive();
+            const to = o.to ? openArchive(o.to) : targets.publish;
+            if (!to) throw new Error('Nowhere to publish: set ARCHIVE_PUBLISH_URL to the team bucket (docs/evals.md#publishing)');
+            if (!o.trace?.length && !o.review?.length && !(suite && runIds.length)) throw new Error('Name eval runs (<suite> <runId...>), --trace or --review');
+            const who = { by: whoAmI() };
+            const report = (what: string, t: PublishTally) =>
+                console.log(`${what}: ${t.copied} copied, ${t.present} already there${t.missing.length ? `, ${t.missing.length} missing (${t.missing.slice(0, 3).join(', ')}${t.missing.length > 3 ? ', …' : ''})` : ''}`);
+            for (const runId of suite ? runIds : []) {
+                const { tally, manifest } = await publishRun(suite!, runId, from, to, who, deps);
+                if (manifest.gitDirty) console.warn(`warning: ${suite}/${runId} ran on a checkout with uncommitted changes (${manifest.gitRef}); its code can't be reproduced from git`);
+                report(`${suite}/${runId}`, tally);
+            }
+            for (const traceId of o.trace ?? []) report(`trace ${traceId}`, await publishTrace(traceId, from, to, who, deps));
+            for (const batchId of o.review ?? []) report(`review ${batchId}`, await publishReview(batchId, from, to, who, deps));
+            console.log(`published by ${who.by} to ${to.url}`);
+        });
+
     registerRunCommands(evalCmd);
     registerCheckCommands(evalCmd);
     registerReviewCommands(evalCmd);
@@ -155,9 +195,8 @@ export function registerEvalCommands(program: Command): void {
         .action(async () => {
             const store = openArchive();
             const checks = await runSelftest({
-                write: openArchive(process.env.ARCHIVE_URL ?? `file://${getDataDir()}/archive`),
+                ...publishTargets(),
                 reads: readArchiveUrls().map(u => openArchive(u)),
-                publish: process.env.ARCHIVE_PUBLISH_URL ? openArchive(process.env.ARCHIVE_PUBLISH_URL) : null,
                 model: async () => { await new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY }).models.list({ limit: 1 }); },
             });
             console.log(formatChecks(checks, store.url));
