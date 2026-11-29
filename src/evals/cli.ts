@@ -14,7 +14,7 @@ import { lintCases } from './cases/lint.js';
 import { casesRoot, locateCase, privateCasesRoot, readCase, regenerateCase, writeCase } from './cases/caseStore.js';
 import { settledByPerson } from './types.js';
 import { getSuite } from './suites/registry.js';
-import { isTaskName, runTask } from './taskRunner.js';
+import { isTaskName, requestFromRecording, runTask } from './taskRunner.js';
 import type { TaskName } from '../tasks/registry.js';
 import { parseOverrides } from './run/variants.js';
 import { registerRunCommands } from './runCommands.js';
@@ -48,7 +48,7 @@ export function registerEvalCommands(program: Command): void {
     evalCmd.command('task')
         .command('run <taskName>')
         .description('Run a registered task with a request file, recording every LLM call to the archive')
-        .requiredOption('--request <file>', 'request JSON file, or - for stdin')
+        .option('--request <file>', "request JSON file, or - for stdin; with --cassette, defaults to that run's recorded request")
         .option('--env <env>', 'run environment tag: development | eval', parseEnvOption, 'development')
         .option('--replay', 'serve every LLM call from recordings (no network); see --live and --cassette')
         .option('--cassette <traceId>', 'replay strictly from this archived run, in recorded order')
@@ -60,10 +60,18 @@ export function registerEvalCommands(program: Command): void {
         .option('--meeting <cityId/meetingId>', 'meeting the run belongs to (for telemetry)')
         .option('--sinks <list>', 'telemetry sinks for this run (archive,langfuse,posthog)')
         .option('--out <file>', 'write {traceId, result, costUsd, liveCalls} as JSON')
-        .action(async (taskName: string, opts: { request: string; env: RunEnv; replay?: boolean; cassette?: string; live: string[]; onMiss: string; override: string[]; cacheRead: boolean; budgetUsd: number; meeting?: string; sinks?: string; out?: string }) => {
+        .action(async (taskName: string, opts: { request?: string; env: RunEnv; replay?: boolean; cassette?: string; live: string[]; onMiss: string; override: string[]; cacheRead: boolean; budgetUsd: number; meeting?: string; sinks?: string; out?: string }) => {
             if (!(await isTaskName(taskName))) throw new Error(`Unknown task "${taskName}"`);
+            if (!opts.request && !opts.cassette) program.error('error: --request is required without --cassette');
             if (opts.sinks) process.env.TELEMETRY_SINKS = opts.sinks;
-            const request = JSON.parse(opts.request === '-' ? fs.readFileSync(0, 'utf8') : fs.readFileSync(opts.request, 'utf8'));
+            const recorded = opts.cassette ? await readArchivedRun(opts.cassette) : null;
+            if (opts.cassette && !recorded) throw new Error(`No archived run with trace id ${opts.cassette}`);
+            let request: unknown;
+            if (opts.request) request = JSON.parse(opts.request === '-' ? fs.readFileSync(0, 'utf8') : fs.readFileSync(opts.request, 'utf8'));
+            else {
+                try { request = requestFromRecording(taskName as TaskName, recorded!); }
+                catch (e) { program.error(`error: ${(e as Error).message}`); }
+            }
             const policy: Partial<CallPolicy> = {
                 mode: opts.replay || opts.cassette ? 'replay' : 'live',
                 live: opts.live,
@@ -72,14 +80,10 @@ export function registerEvalCommands(program: Command): void {
                 budget: { limitUsd: opts.budgetUsd, spentUsd: 0 },
                 ...(opts.cacheRead === false && { cacheRead: false }),
             };
-            if (opts.cassette) {
-                const recorded = await readArchivedRun(opts.cassette);
-                if (!recorded) throw new Error(`No archived run with trace id ${opts.cassette}`);
-                policy.cassette = cassetteFromCalls(recorded.calls);
-            }
+            if (recorded) policy.cassette = cassetteFromCalls(recorded.calls);
             const started = Date.now();
             const stopMonitoring = startMonitoring();
-            const out = await runTask(taskName as TaskName, request, { env: opts.env, policy, meeting: opts.meeting });
+            const out = await runTask(taskName as TaskName, request, { env: opts.env, policy, meeting: opts.meeting ?? recorded?.run.meeting });
             const replayed = out.calls.filter(c => c.response?.replayed).length;
             console.log(`\n${taskName}: trace ${out.traceId} · ${out.calls.length} calls (${out.liveCalls} live, ${replayed} replayed) · $${out.costUsd.toFixed(4)} · ${((Date.now() - started) / 1000).toFixed(1)}s`);
             if (opts.out) fs.writeFileSync(opts.out, JSON.stringify({ traceId: out.traceId, result: out.result, costUsd: out.costUsd, liveCalls: out.liveCalls, calls: out.calls.length }, null, 2));

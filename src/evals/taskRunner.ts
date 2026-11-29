@@ -6,6 +6,8 @@ import { runWithTelemetry } from '../lib/telemetry/telemetry.js';
 import type { TaskName } from '../tasks/registry.js';
 import type { Task } from '../tasks/pipeline.js';
 import { callsCostUsd } from '../lib/pricing.js';
+import { cassetteFromCalls } from '../lib/llm/cassette.js';
+import type { ArchivedRun } from '../lib/telemetry/archiveSink.js';
 
 export { callsCostUsd as liveCost };
 
@@ -55,6 +57,22 @@ export function withCallbackUrl(request: unknown, meeting: string | undefined, t
     if (!request || typeof request !== 'object' || 'callbackUrl' in request) return request;
     const [city, meetingId] = (meeting ?? 'eval/unknown').split('/');
     return { ...request, callbackUrl: `http://eval.invalid/api/cities/${city}/meetings/${meetingId}/taskStatuses/${taskId}/` };
+}
+
+/**
+ * The recorded request of a run, when its cassette can stand in for the run. A cassette
+ * answers only LLM calls: a run without replayable calls (a media task, a Langfuse import)
+ * would do everything else again, live, with this machine's credentials.
+ */
+export function requestFromRecording(name: TaskName, recorded: ArchivedRun): unknown {
+    const { run } = recorded;
+    const refuse = (why: string) => new Error(`Run ${run.traceId} ${why}; pass --request to run ${name} with a request of your own`);
+    if (run.taskType !== name) throw refuse(`is a run of ${run.taskType}, not ${name}`);
+    if (!run.input || typeof run.input !== 'object') throw refuse('has no recorded request');
+    if (cassetteFromCalls(recorded.calls).remaining() === 0) {
+        throw refuse(`has no LLM call to replay, and a cassette answers only LLM calls: the rest of ${name} would run live with this machine's credentials`);
+    }
+    return run.input;
 }
 
 /**

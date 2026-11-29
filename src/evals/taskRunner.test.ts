@@ -3,6 +3,7 @@ import os from 'os';
 import path from 'path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { CallRecord } from '../lib/llm/callRecord.js';
+import type { ArchivedRun } from '../lib/telemetry/archiveSink.js';
 
 describe('runTask', () => {
     const env = { ...process.env };
@@ -59,5 +60,43 @@ describe('runTask', () => {
         expect(err).toBeInstanceOf(PolicyErrorsInRunError);
         expect(err.message).toMatch(/2 of 3 calls failed .*ReplayMissError happened/);
         expect(err.traceId).toMatch(/^[0-9a-f]{32}$/);
+    });
+});
+
+describe('requestFromRecording', () => {
+    const call = (extra: Partial<CallRecord> = {}): CallRecord => ({
+        v: 1, callId: 'c1', label: 'demo', cacheKey: 'e'.repeat(64), startedAt: 't0', finishedAt: 't1',
+        request: { model: 'claude-haiku-5-5', max_tokens: 10, messages: [] },
+        response: { servedModel: 'claude-haiku-5-5', stopReason: 'end_turn', text: 'x', content: [], usage: { input_tokens: 1, output_tokens: 1 }, latencyMs: 1, batchMode: false },
+        ...extra,
+    });
+    const recording = (calls: CallRecord[], run: Partial<ArchivedRun['run']> = {}): ArchivedRun => ({
+        run: { traceId: 'a'.repeat(32), taskType: 'summarize', taskVersion: 1, taskId: 't', env: 'production', input: { meetingId: 'm' }, startedAt: 't0', ...run },
+        outcome: { status: 'success' } as ArchivedRun['outcome'], phases: [], calls, key: 'k',
+    });
+
+    it('returns the recorded request when the cassette can answer the run', async () => {
+        const { requestFromRecording } = await import('./taskRunner.js');
+        expect(requestFromRecording('summarize', recording([call()]))).toEqual({ meetingId: 'm' });
+    });
+
+    it('refuses a run that made no LLM call, since everything else would run live', async () => {
+        const { requestFromRecording } = await import('./taskRunner.js');
+        expect(() => requestFromRecording('transcribe', recording([], { taskType: 'transcribe' }))).toThrow(/transcribe.*live.*--request/s);
+    });
+
+    it('refuses a Langfuse import, whose calls the cassette leaves out', async () => {
+        const { requestFromRecording } = await import('./taskRunner.js');
+        expect(() => requestFromRecording('summarize', recording([call({ importedFrom: 'langfuse' })]))).toThrow(/--request/);
+    });
+
+    it('refuses a run of another task', async () => {
+        const { requestFromRecording } = await import('./taskRunner.js');
+        expect(() => requestFromRecording('fixTranscript', recording([call()]))).toThrow(/summarize.*--request/s);
+    });
+
+    it('refuses a recording whose input is not an object', async () => {
+        const { requestFromRecording } = await import('./taskRunner.js');
+        expect(() => requestFromRecording('summarize', recording([call()], { input: 'a summary of the input' }))).toThrow(/--request/);
     });
 });
