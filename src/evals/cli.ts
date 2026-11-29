@@ -1,6 +1,7 @@
 import fs from 'fs';
 import type { Command } from 'commander';
-import { openArchive } from '../lib/archive/store.js';
+import Anthropic from '@anthropic-ai/sdk';
+import { openArchive, readArchiveUrls } from '../lib/archive/store.js';
 import { drainSpool } from '../lib/archive/spool.js';
 import { importLangfuseRuns } from '../lib/runs/langfuseImport.js';
 import { cassetteFromCalls } from '../lib/llm/cassette.js';
@@ -22,6 +23,7 @@ import { registerCheckCommands } from './checkCommands.js';
 import { registerReviewCommands } from './reviewCommands.js';
 import { registerTelemetryCommands } from './telemetryCommands.js';
 import { settleMonitoring, startMonitoring } from './monitor/postTask.js';
+import { formatChecks, runSelftest } from './archiveSelftest.js';
 
 /** A meeting payload from a saved file, or from opencouncil's public endpoint for cityId/meetingId. */
 async function readMeetingPayload(ref: string, baseUrl: string): Promise<{ meeting: string; payload: unknown }> {
@@ -149,16 +151,17 @@ export function registerEvalCommands(program: Command): void {
 
     const archive = evalCmd.command('archive').description('The long-term archive of calls, runs and blobs');
     archive.command('selftest')
-        .description('Write, read and list a probe object in the configured archive')
+        .description('Check this machine\'s setup: the write archive, each read archive, the publish target, that read archives refuse writes, and the model key')
         .action(async () => {
             const store = openArchive();
-            const key = `selftest/${process.pid}-${Date.now()}`;
-            await store.put(key, 'probe', 'text/plain');
-            const back = (await store.get(key))?.toString();
-            let listed = false;
-            for await (const k of store.list('selftest/')) if (k === key) listed = true;
-            if (back !== 'probe' || !listed) throw new Error(`archive selftest failed (read ${back}, listed ${listed})`);
-            console.log(`archive ok ${store.url}`);
+            const checks = await runSelftest({
+                write: openArchive(process.env.ARCHIVE_URL ?? `file://${getDataDir()}/archive`),
+                reads: readArchiveUrls().map(u => openArchive(u)),
+                publish: process.env.ARCHIVE_PUBLISH_URL ? openArchive(process.env.ARCHIVE_PUBLISH_URL) : null,
+                model: async () => { await new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY }).models.list({ limit: 1 }); },
+            });
+            console.log(formatChecks(checks, store.url));
+            if (checks.some(c => !c.ok)) process.exitCode = 1;
         });
     archive.command('drain')
         .description('Resend archive writes spooled locally after a failure')

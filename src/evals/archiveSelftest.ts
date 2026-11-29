@@ -1,0 +1,93 @@
+import type { ArchiveStore } from '../lib/archive/store.js';
+
+export type Check = { name: string; ok: boolean; detail?: string; fix?: string };
+
+export type SelftestConfig = {
+    /** Where this process writes (ARCHIVE_URL). */
+    write: ArchiveStore;
+    /** ARCHIVE_READ_URLS, in order. */
+    reads: ArchiveStore[];
+    /** ARCHIVE_PUBLISH_URL. */
+    publish: ArchiveStore | null;
+    /** Resolves when the model key answers; spends nothing. */
+    model: () => Promise<void>;
+};
+
+const SETUP = 'docs/evals.md#setting-up';
+const ACCESS = 'docs/evals.md#getting-access';
+
+const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+function isRefusal(e: unknown): boolean {
+    const { code, statusCode } = (e ?? {}) as { code?: string; statusCode?: number };
+    return statusCode === 403 || code === 'AccessDenied' || code === 'InvalidAccessKeyId' || code === 'SignatureDoesNotMatch';
+}
+
+async function probe(store: ArchiveStore): Promise<void> {
+    const key = `selftest/${process.pid}-${Date.now()}`;
+    await store.put(key, 'probe', 'text/plain');
+    const back = (await store.get(key))?.toString();
+    let listed = false;
+    for await (const k of store.list('selftest/')) if (k === key) listed = true;
+    if (back !== 'probe' || !listed) throw new Error(`wrote a probe but read back ${JSON.stringify(back)}, listed ${listed}`);
+}
+
+async function check(name: string, fix: string | ((e: unknown) => string), fn: () => Promise<string | void>): Promise<Check> {
+    try {
+        const detail = await fn();
+        return { name, ok: true, ...(detail && { detail }) };
+    } catch (e) {
+        return { name, ok: false, detail: message(e), fix: typeof fix === 'string' ? fix : fix(e) };
+    }
+}
+
+/** Everything an engineer's machine needs to replay production's runs and share evidence, one check each. */
+export async function runSelftest(cfg: SelftestConfig): Promise<Check[]> {
+    const checks: Check[] = [];
+
+    checks.push(await check(`write ${cfg.write.url}`, `ARCHIVE_URL must be a writable file:// directory or bucket (${SETUP})`, () => probe(cfg.write)));
+
+    if (cfg.reads.length === 0) {
+        checks.push({ name: 'shared archives', ok: false, detail: "none configured: production's runs can't be read from here", fix: `set ARCHIVE_READ_URLS (${SETUP})` });
+    }
+    for (const read of cfg.reads) {
+        checks.push(await check(`read ${read.url}`, e => isRefusal(e) ? `this key has no read grant on ${read.url}: ask for one (${ACCESS})` : `check ARCHIVE_S3_ENDPOINT and the network (${SETUP})`, async () => {
+            let first: string | undefined;
+            for await (const k of read.list('')) { first = k; break; }
+            if (!first) return 'empty';
+            if (!(await read.get(first))) throw new Error(`listed ${first} but could not read it`);
+            return `read ${first}`;
+        }));
+    }
+
+    if (!cfg.publish) {
+        checks.push({ name: 'publish', ok: false, detail: 'no publish target configured', fix: `set ARCHIVE_PUBLISH_URL to the team bucket (${SETUP})` });
+    } else {
+        const target = cfg.publish;
+        checks.push(await check(`publish to ${target.url}`, e => isRefusal(e) ? `this key has no read/write grant on ${target.url}: ask for one (${ACCESS})` : `check ARCHIVE_PUBLISH_URL (${SETUP})`, () => probe(target)));
+    }
+
+    for (const read of cfg.reads.filter(r => r.url !== cfg.publish?.url)) {
+        checks.push(await check(`${read.url} refuses writes`, e => `expected a refusal, got: ${message(e)}`, async () => {
+            try {
+                await read.put(`selftest/refusal-${process.pid}-${Date.now()}`, 'probe', 'text/plain');
+            } catch (e) {
+                if (isRefusal(e)) return 'refused';
+                throw e;
+            }
+            throw Object.assign(new Error(`this key can write ${read.url}`), { wrote: true });
+        }));
+        const last = checks[checks.length - 1];
+        if (!last.ok && last.detail?.startsWith('this key can write')) {
+            last.fix = `use a key with a read-only grant on ${read.url}; the probe it wrote is under selftest/ (${ACCESS})`;
+        }
+    }
+
+    checks.push(await check('model key answers', `set ANTHROPIC_API_KEY (${SETUP})`, async () => { await cfg.model(); }));
+    return checks;
+}
+
+export function formatChecks(checks: Check[], url: string): string {
+    const lines = checks.map(c => `${c.ok ? '✓' : '✗'} ${c.name}${c.detail ? `: ${c.detail}` : ''}${c.fix ? `\n    → ${c.fix}` : ''}`);
+    return [...lines, `archive: ${url}`].join('\n');
+}
