@@ -148,8 +148,8 @@ Everything else stays local. Publishing copies a task run complete (its run file
 
 1. Find runs: `runs list --task <task> --env production --since 14`. `runs show <traceId>` lists its calls and their labels.
 2. Baseline, $0: `eval task run <task> --cassette <traceId> --replay` reproduces production's run from its recording (the recorded request is used; no request file needed). This playbook is for tasks whose work is LLM calls: a cassette answers only those, so a run with none to replay (transcribe and the other media tasks, a run imported from Langfuse) is refused rather than run live.
-3. Your change on a branch, live only where it changed: `eval task run <task> --cassette <traceId> --replay --live '<label>:*' --budget-usd 2`, e.g. `--live 'speaker-identification:*'` for fixTranscript.
-4. More than a few runs: `eval cases from-run <suite> <traceId…>` makes them cases, then `eval run <suite> --variant production --split all --replay --live '<label>:*'` on both branches and `eval compare`.
+3. Your change on a branch, live only where it changed: `eval task run <task> --cassette <traceId> --replay --live '<label>:*' --budget-usd 2`, e.g. `--live 'speaker-identification:*'` for fixTranscript. A live call is a fresh sample (only the decision readers serve a stored answer to an unchanged request; `--no-cache-read` stops that too). A second fresh sample on the base commit tells a change from sampling noise.
+4. Read what changed with `runs call <traceId> '<label>' -p response` on both sides. More than a few runs: for a suite with `cases from-run` (`summarize.*`, `agenda.*`, `fix.transcript`), `eval cases from-run <suite> <traceId…>` makes them cases, then `eval run <suite> --variant production --split all --replay --live '<label>:*'` on both commits and `eval compare`. `fix.speaker-id` cases come from `eval cases from-meeting` instead and run live on the meeting's current transcript, not on a recording.
 5. `eval publish` what the PR cites, and name the run ids in it.
 
 If `selftest` says production's bucket can't be read: stop here and ask for access.
@@ -300,7 +300,7 @@ npx tsx src/cli.ts runs call <traceId> '#1' -p request -x       # one call, prom
 
 | Variable | Purpose |
 | --- | --- |
-| `ARCHIVE_URL` | Where this process writes: `s3://bucket` or `file:///path`. Unset, a server archives nothing and stores no responses (it must not fill its own disk); `eval` commands then default to `archive/` under the data dir. `ARCHIVE_S3_ENDPOINT` / `ARCHIVE_S3_KEY` / `ARCHIVE_S3_SECRET` for S3-compatible storage; without `ARCHIVE_READ_URLS` they fall back to the `DO_SPACES_*` credentials. `scripts/archive-minio.sh start` runs a local MinIO. |
+| `ARCHIVE_URL` | Where this process writes: `s3://bucket` or `file:///path`. Unset, a server archives nothing and stores no responses (it must not fill its own disk); `eval` commands then default to `archive/` under the data dir. `ARCHIVE_S3_ENDPOINT` / `ARCHIVE_S3_KEY` / `ARCHIVE_S3_SECRET` for S3-compatible storage. A server without `ARCHIVE_READ_URLS` falls back to its `DO_SPACES_*` media key; an engineer never uses that key for the archive (it can write production's bucket): get an archive key instead ([Getting access](#getting-access)). `scripts/archive-minio.sh start` runs a local MinIO. |
 | `ARCHIVE_READ_URLS` | Comma list of archives read beneath `ARCHIVE_URL` and never written (see [Setting up](#setting-up)). Needs `ARCHIVE_S3_KEY`. Empty means none: work offline. |
 | `ARCHIVE_PUBLISH_URL` | Where `eval publish` and `eval cases from-run` share runs: the team bucket. |
 | `TELEMETRY_SINKS` | Comma list of `archive`, `langfuse`, `posthog` (default: all three; each is a no-op without its credentials). Engineers use `archive`: Langfuse and PostHog hold production's traces and alerts. |
