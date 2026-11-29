@@ -10,6 +10,7 @@ import { getRunState, type RunState } from '../../lib/telemetry/context.js';
 import { runWithTelemetry } from '../../lib/telemetry/telemetry.js';
 import { whoAmI } from '../../lib/whoAmI.js';
 import { readArchivedRun, type ArchivedRun } from '../../lib/telemetry/archiveSink.js';
+import { runNotFoundMessage } from '../../lib/runs/fetch.js';
 import { callsCostUsd } from '../../lib/pricing.js';
 import { canonicalJson } from '../../lib/llm/cacheKey.js';
 import { caseSetSha, loadCases } from '../cases/caseStore.js';
@@ -158,7 +159,7 @@ export async function runSuite(opts: RunOptions): Promise<RunOutcome> {
         const started = Date.now();
         try {
             const recorded = c.replay ? await recording(c.replay) : null;
-            if (c.replay && !recorded && (replay || suite.request)) throw new Error(`Recorded run ${c.replay} is not in the archive`);
+            if (c.replay && !recorded && (replay || suite.request)) throw new Error(`Case ${c.id} replays a recorded run that can't be found. ${archive ? runNotFoundMessage(c.replay, archive) : `Run ${c.replay}: no archive.`}`);
             if (replay && recorded) policy.cassette = cassetteFromCalls(recorded.calls);
             const request = suite.request ? suite.request(c, recorded) : c.input;
             const meeting = (c.input as { meeting?: unknown } | null)?.meeting;

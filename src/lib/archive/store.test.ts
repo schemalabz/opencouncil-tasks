@@ -91,6 +91,14 @@ describe('fsStore', () => {
 describe('s3Store', () => {
     contract('contract', () => s3Store('bucket', fakeS3()));
 
+    it('names the bucket, the variables and the fix when the key is refused, keeping the code', async () => {
+        const s3 = fakeS3();
+        const denied = () => ({ promise: async () => { throw Object.assign(new Error('Access Denied'), { code: 'AccessDenied', statusCode: 403 }); } });
+        const store = s3Store('prod', { ...s3, getObject: denied, listObjectsV2: denied });
+        await expect(store.get('k')).rejects.toMatchObject({ code: 'AccessDenied', message: expect.stringMatching(/s3:\/\/prod refused this key.*ARCHIVE_S3_KEY.*getting-access/) });
+        await expect(collect(store.list('p/'))).rejects.toThrow(/s3:\/\/prod refused this key/);
+    });
+
     it('writes private objects with the given content type', async () => {
         const s3 = fakeS3();
         await s3Store('bucket', s3).put('k', 'v', 'application/json');

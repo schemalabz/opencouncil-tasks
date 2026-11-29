@@ -119,18 +119,34 @@ function toBuffer(body: aws.S3.Body | undefined): Buffer {
     throw new Error('Unsupported S3 body type');
 }
 
+const REFUSALS = new Set(['AccessDenied', 'InvalidAccessKeyId', 'SignatureDoesNotMatch', 'Forbidden']);
+
+/** A refused key gets a message that names the fix; code and statusCode stay for callers that classify. */
+function explainRefusal(bucket: string, error: unknown): unknown {
+    const { code, statusCode } = (error ?? {}) as { code?: string; statusCode?: number };
+    if (!(code && REFUSALS.has(code)) && statusCode !== 403) return error;
+    return Object.assign(
+        new Error(`s3://${bucket} refused this key (${code ?? statusCode}): check ARCHIVE_S3_KEY/ARCHIVE_S3_SECRET and the key's grant on this bucket (docs/evals.md#getting-access)`, { cause: error }),
+        { code, statusCode },
+    );
+}
+
 export function s3Store(bucket: string, client: S3Like = defaultArchiveS3Client()): ArchiveStore {
     return {
         url: `s3://${bucket}`,
         async put(key, body, contentType) {
-            await client.putObject({ Bucket: bucket, Key: key, Body: body, ContentType: contentType }).promise();
+            try {
+                await client.putObject({ Bucket: bucket, Key: key, Body: body, ContentType: contentType }).promise();
+            } catch (error) {
+                throw explainRefusal(bucket, error);
+            }
         },
         async get(key) {
             try {
                 return toBuffer((await client.getObject({ Bucket: bucket, Key: key }).promise()).Body);
             } catch (error) {
                 if (isMissingObjectError(error)) return null;
-                throw error;
+                throw explainRefusal(bucket, error);
             }
         },
         async exists(key) {
@@ -139,7 +155,7 @@ export function s3Store(bucket: string, client: S3Like = defaultArchiveS3Client(
                 return true;
             } catch (error) {
                 if (isMissingObjectError(error)) return false;
-                throw error;
+                throw explainRefusal(bucket, error);
             }
         },
         async *list(prefix) {
@@ -147,7 +163,8 @@ export function s3Store(bucket: string, client: S3Like = defaultArchiveS3Client(
             do {
                 const page = await client
                     .listObjectsV2({ Bucket: bucket, Prefix: prefix, ContinuationToken: token })
-                    .promise();
+                    .promise()
+                    .catch(error => { throw explainRefusal(bucket, error); });
                 for (const obj of page.Contents ?? []) {
                     if (obj.Key) yield obj.Key;
                 }
@@ -183,7 +200,8 @@ function wrapLayerError(layer: ArchiveStore, error: unknown): ArchiveLayerError 
     const message = error instanceof Error ? error.message : String(error);
     // code/statusCode stay on the wrapper so callers that classify S3 errors still can.
     const { code, statusCode } = (error ?? {}) as { code?: unknown; statusCode?: unknown };
-    return Object.assign(new ArchiveLayerError(`${layer.url}: ${message}`, { cause: error }), { code, statusCode });
+    const named = message.startsWith(layer.url) ? message : `${layer.url}: ${message}`;
+    return Object.assign(new ArchiveLayerError(named, { cause: error }), { code, statusCode });
 }
 
 /**

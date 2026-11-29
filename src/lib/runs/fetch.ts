@@ -78,9 +78,21 @@ export async function listRuns(filters: ListRunsFilters, store: ArchiveStore = o
     return runs;
 }
 
-export async function requireArchivedRun(traceId: string, store: ArchiveStore): Promise<ArchivedRun> {
+/**
+ * Says where it looked and what would find it: "not in any archive this machine reads"
+ * and "this machine reads no shared archive" are different problems with different fixes.
+ */
+export function runNotFoundMessage(traceId: string, store: ArchiveStore): string {
+    const where = `Run ${traceId} is not in ${store.url}.`;
+    if (!('whereIs' in store)) {
+        return `${where} No shared archives are configured, so production's and the team's runs can't be found from this machine: set ARCHIVE_READ_URLS (docs/evals.md#setting-up), or ask for access (docs/evals.md#getting-access).`;
+    }
+    return `${where} If someone else recorded it on their machine, they can share it with: eval publish --trace ${traceId}`;
+}
+
+export async function requireArchivedRun(traceId: string, store: ArchiveStore = openArchive()): Promise<ArchivedRun> {
     const archived = await readArchivedRun(traceId, store);
-    if (!archived) throw new Error(`Run ${traceId} not found in the archive (${store.url}).`);
+    if (!archived) throw new Error(runNotFoundMessage(traceId, store));
     return archived;
 }
 

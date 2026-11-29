@@ -8,7 +8,7 @@ import { cassetteFromCalls } from '../lib/llm/cassette.js';
 import type { CallPolicy } from '../lib/llm/callPolicy.js';
 import type { RunEnv } from '../lib/telemetry/context.js';
 import { collect, parseEnvOption, parseIntOption, parsePositiveIntOption, parseUsdOption } from '../cliOptions.js';
-import { readArchivedRun } from '../lib/telemetry/archiveSink.js';
+import { requireArchivedRun } from '../lib/runs/fetch.js';
 import { flushTelemetry } from '../lib/telemetry/telemetry.js';
 import { getDataDir } from '../lib/dataDir.js';
 import { lintCases } from './cases/lint.js';
@@ -76,8 +76,7 @@ export function registerEvalCommands(program: Command): void {
             if (!(await isTaskName(taskName))) throw new Error(`Unknown task "${taskName}"`);
             if (!opts.request && !opts.cassette) program.error('error: --request is required without --cassette');
             if (opts.sinks) process.env.TELEMETRY_SINKS = opts.sinks;
-            const recorded = opts.cassette ? await readArchivedRun(opts.cassette) : null;
-            if (opts.cassette && !recorded) throw new Error(`No archived run with trace id ${opts.cassette}`);
+            const recorded = opts.cassette ? await requireArchivedRun(opts.cassette) : null;
             let request: unknown;
             if (opts.request) request = JSON.parse(opts.request === '-' ? fs.readFileSync(0, 'utf8') : fs.readFileSync(opts.request, 'utf8'));
             else {
@@ -123,8 +122,7 @@ export function registerEvalCommands(program: Command): void {
             if (!suite.caseFromRun) throw new Error(`Suite ${suiteId} does not build cases from recorded runs`);
             if (o.meeting && traceIds.length !== 1) throw new Error('--meeting names the meeting of a single run');
             for (const traceId of traceIds) {
-                const recorded = await readArchivedRun(traceId);
-                if (!recorded) throw new Error(`No archived run with trace id ${traceId}`);
+                const recorded = await requireArchivedRun(traceId);
                 // The case is built first: a run that can't become one is not published.
                 const drafted = suite.caseFromRun(recorded, { meeting: o.meeting });
                 const found = locateCase(drafted.id);
