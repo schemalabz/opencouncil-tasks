@@ -557,6 +557,14 @@ export interface SummarizeRequest extends RequestOnTranscript {
      *  (issue 366); older apps send none, and the compressor hashes one instead. */
     existingSubjects: Array<Omit<Subject, 'id'> & { id?: string }>;
     additionalInstructions?: string;
+    /**
+     * The OUT_OF_AGENDA subjects in `existingSubjects` are the complete list: the
+     * council's office entered them, or marked that the meeting has none
+     * (opencouncil issue 1029). Summarize assigns the discussion to them and
+     * creates no new OUT_OF_AGENDA subject. It can still create BEFORE_AGENDA
+     * subjects. Absent: the list is open, as before.
+     */
+    outOfAgendaComplete?: boolean;
 }
 
 export interface SummarizeResult {

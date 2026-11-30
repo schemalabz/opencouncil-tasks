@@ -38,6 +38,7 @@ export async function processBatchesWithState(
         administrativeBodyName?: string;
         requestedSubjects?: string[];
         additionalInstructions?: string;
+        outOfAgendaComplete?: boolean;
     },
     idCompressor: IdCompressor,
     onProgress: (stage: string, progress: number) => void
@@ -120,7 +121,8 @@ export async function processBatchesWithState(
                         topicLabels: request.topicLabels,
                         administrativeBodyName: request.administrativeBodyName,
                         requestedSubjects: request.requestedSubjects,
-                        additionalInstructions: request.additionalInstructions
+                        additionalInstructions: request.additionalInstructions,
+                        outOfAgendaComplete: request.outOfAgendaComplete,
                     },
                     conversationState.meetingProgressSummary
                 );
@@ -549,6 +551,7 @@ export async function processSingleBatch(
         administrativeBodyName?: string;
         requestedSubjects?: string[];
         additionalInstructions?: string;
+        outOfAgendaComplete?: boolean;
     },
     previousMeetingProgressSummary?: string
 ): Promise<{ result: BatchProcessingResult; maxTokens: number } & UsageStats> {

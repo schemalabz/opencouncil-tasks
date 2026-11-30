@@ -5,6 +5,7 @@ import {
   getStatusEmoji,
   splitTranscript,
   initializeSubjectsFromExisting,
+  withoutNewOutOfAgendaSubjects,
   subjectsOmittedFromBatch,
   carryImportance
 } from './utils.js';
@@ -308,5 +309,27 @@ describe('carryImportance', () => {
     const returned = [subject('new', { proximityImportance: 'near' })];
     carryImportance(returned, []);
     expect([returned[0].topicImportance, returned[0].proximityImportance]).toEqual(['doNotNotify', 'none']);
+  });
+});
+
+describe('withoutNewOutOfAgendaSubjects', () => {
+  const subject = (id: string, agendaItemIndex: number | 'BEFORE_AGENDA' | 'OUT_OF_AGENDA') => ({
+    id, type: 'IN_AGENDA' as const, agendaItemIndex, name: id, description: '', topicImportance: 'normal' as const,
+    proximityImportance: 'none' as const, introducedByPersonId: null, locationText: null, topicLabel: null, speakerContributions: [],
+    discussedIn: null,
+  });
+
+  it('drops a new out-of-agenda subject and untags its utterances, and keeps the known ones and the before-agenda ones', () => {
+    const subjects = [subject('known-oa', 'OUT_OF_AGENDA'), subject('new-oa', 'OUT_OF_AGENDA'), subject('new-ba', 'BEFORE_AGENDA'), subject('a1', 1)];
+    const statuses = [
+      { utteranceId: 'u1', status: DiscussionStatus.SUBJECT_DISCUSSION, subjectId: 'new-oa' },
+      { utteranceId: 'u2', status: DiscussionStatus.SUBJECT_DISCUSSION, subjectId: 'known-oa' },
+    ];
+    const kept = withoutNewOutOfAgendaSubjects(subjects as never, statuses, new Set(['known-oa', 'a1']));
+    expect(kept.subjects.map(s => s.id)).toEqual(['known-oa', 'new-ba', 'a1']);
+    expect(kept.statuses).toEqual([
+      { utteranceId: 'u1', status: DiscussionStatus.OTHER, subjectId: null },
+      { utteranceId: 'u2', status: DiscussionStatus.SUBJECT_DISCUSSION, subjectId: 'known-oa' },
+    ]);
   });
 });

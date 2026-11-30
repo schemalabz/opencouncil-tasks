@@ -20,6 +20,7 @@ import { generateSpeakerContributions } from "./summarize/speakerContributions.j
 import { applyWrittenSubjects, writeSubjectDescriptions } from "./summarize/subjectDescriptions.js";
 import { mergeSubjects } from "./summarize/mergeSubjects.js";
 import { SubjectInProgress } from "./summarize/types.js";
+import { withoutNewOutOfAgendaSubjects } from "./summarize/utils.js";
 dotenv.config();
 
 export const summarize: Task<SummarizeRequest, SummarizeResult> = async (request, onProgress) => {
@@ -59,6 +60,14 @@ export const summarize: Task<SummarizeRequest, SummarizeResult> = async (request
     console.log(`   • Subjects extracted: ${subjects.length}`);
     console.log(`   • Utterance statuses: ${allUtteranceStatuses.length}`);
     logUsage('Phase 1 tokens', phase1Usage);
+
+    // The office entered the out-of-agenda items: none is added, whatever the model returned.
+    if (request.outOfAgendaComplete) {
+        const kept = withoutNewOutOfAgendaSubjects(subjects, allUtteranceStatuses, new Set(compressedRequest.existingSubjects.map(s => s.id)));
+        if (kept.dropped.length > 0) console.log(`   • Dropped ${kept.dropped.length} new out-of-agenda subject(s): the list is complete`);
+        subjects = kept.subjects;
+        allUtteranceStatuses = kept.statuses;
+    }
 
     // Phase 1.5: Merge duplicate/fragmented subjects across batches
     console.log('');

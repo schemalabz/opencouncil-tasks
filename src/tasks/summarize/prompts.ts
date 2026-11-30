@@ -130,6 +130,20 @@ export const TONE_RULES = `- Απόφυγε αμφιλεγόμενες ή φορ
  * System prompt for batch processing of transcripts.
  * Generates segment summaries, discussion ranges, and subject extraction.
  */
+/**
+ * The rule when the council's office has entered the out-of-agenda items
+ * itself (opencouncil issue 1029). It overrides every «ΔΗΜΙΟΥΡΓΗΣΕ νέο
+ * OUT_OF_AGENDA subject» below: the items are known, as the agenda items are.
+ */
+export const OUT_OF_AGENDA_COMPLETE_RULES = `
+ΚΡΙΣΙΜΟ - ΤΑ ΘΕΜΑΤΑ ΕΚΤΟΣ ΗΜΕΡΗΣΙΑΣ ΔΙΑΤΑΞΗΣ ΕΙΝΑΙ ΗΔΗ ΓΝΩΣΤΑ:
+- Η υπηρεσία του δήμου έχει καταχωρίσει ΟΛΑ τα θέματα εκτός ημερησίας διάταξης αυτής της συνεδρίασης. Είναι τα υπάρχοντα subjects με type OUT_OF_AGENDA. Αν δεν υπάρχει κανένα, η συνεδρίαση δεν είχε θέμα εκτός ημερησίας.
+- ΜΗΝ δημιουργείς νέο OUT_OF_AGENDA subject. Αυτός ο κανόνας υπερισχύει κάθε οδηγίας παρακάτω που λέει «ΔΗΜΙΟΥΡΓΗΣΕ νέο OUT_OF_AGENDA subject».
+- Για ένα κατεπείγον θέμα, χρησιμοποίησε το υπάρχον OUT_OF_AGENDA subject που του αντιστοιχεί, όπως κάνεις για τα IN_AGENDA: το ίδιο id στα utterances, ενημέρωση μόνο της description.
+- Συζήτηση που δεν αντιστοιχεί σε κανένα υπάρχον OUT_OF_AGENDA subject: ταξινόμησέ την ως OTHER, χωρίς subject.
+- Τα BEFORE_AGENDA subjects (ανακοινώσεις, ερωτήματα) τα δημιουργείς όπως πάντα.
+`;
+
 export function getBatchProcessingSystemPrompt(metadata: {
   cityName: string;
   cityLanguage?: CityLanguage;
@@ -137,6 +151,8 @@ export function getBatchProcessingSystemPrompt(metadata: {
   topicLabels: TopicLabelInfo[];
   administrativeBodyName?: string;
   additionalInstructions?: string;
+  /** The OUT_OF_AGENDA subjects given are the complete list (SummarizeRequest.outOfAgendaComplete). */
+  outOfAgendaComplete?: boolean;
 }): string {
   const bodyInfo = metadata.administrativeBodyName
     ? `\nΌργανο: ${metadata.administrativeBodyName}`
@@ -219,7 +235,7 @@ ${formattedTopicLabels}
 - Για επείγοντα θέματα ΕΚΤΟΣ ημερησίας διάταξης: ΠΑΝΤΑ ΔΗΜΙΟΥΡΓΗΣΕ νέο OUT_OF_AGENDA subject. Αν εγκριθεί η ένταξη, κανονικό subject. Αν απορριφθεί, subject με withdrawn: true.
 - ΜΗΝ δημιουργείς IN_AGENDA subjects - αυτά ήδη υπάρχουν από την ημερήσια διάταξη (απλά ενημέρωσε το name/description τους)
 - ΜΗΝ αφήσεις ουσιαστικές συζητήσεις χωρίς subject - δημιούργησε subject
-
+${metadata.outOfAgendaComplete ? OUT_OF_AGENDA_COMPLETE_RULES : ''}
 ΔΙΑΔΙΚΑΣΤΙΚΕΣ ΨΗΦΟΦΟΡΙΕΣ (PROCEDURAL_VOTE):
 Εκτός από τη συζήτηση θεμάτων, υπάρχουν δύο διαδικαστικές φάσεις. Τα σχετικά utterances ταξινομούνται ως PROCEDURAL_VOTE (βλ. ΜΕΡΟΣ 3 για αναλυτικά patterns):
 
