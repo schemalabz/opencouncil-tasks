@@ -108,7 +108,7 @@ ARCHIVE_S3_ENDPOINT=https://fra1.digitaloceanspaces.com
 ARCHIVE_S3_KEY=…                          # the key above
 ARCHIVE_S3_SECRET=…
 TELEMETRY_SINKS=archive                   # Langfuse and PostHog are production's
-ANTHROPIC_API_KEY=…
+ANTHROPIC_API_KEY=…                       # your own, from console.anthropic.com
 ```
 
 Then check it:
