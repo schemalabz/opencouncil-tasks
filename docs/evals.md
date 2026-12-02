@@ -87,7 +87,7 @@ Production runs are recorded in production's archive bucket. Replaying them is h
 
 ### Getting access
 
-Ask an admin of the Schema Labs DigitalOcean account for a **Spaces access key** with two grants:
+Archive access is for the team only; an outside contributor works [without access](#without-access). A team member asks an admin of the Schema Labs DigitalOcean account for a **Spaces access key** with two grants:
 
 | Bucket | Grant | What for |
 | --- | --- | --- |
