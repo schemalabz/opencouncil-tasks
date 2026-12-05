@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { IdCompressor } from '../../utils.js';
-import type { BatchProcessingResult, CompressedTranscript, SubjectInProgress } from './types.js';
+import { DiscussionStatus } from '../../types.js';
+import type { BatchProcessingResult, CompressedTranscript, SubjectInProgress, UtteranceStatus } from './types.js';
 
 /**
  * Mock aiChat with scripted batch responses; the batch loop around it
@@ -17,6 +18,13 @@ vi.mock('../../lib/ai.js', () => {
         logToFile: vi.fn(async () => undefined),
     };
 });
+
+vi.mock('../../lib/taskControl.js', () => ({
+    abortableSleep: vi.fn(async () => undefined),
+    batchFirstEnabled: vi.fn(() => false),
+    getTaskControl: vi.fn(() => undefined),
+    throwIfCancelled: vi.fn(() => undefined),
+}));
 
 import { aiChat } from '../../lib/ai.js';
 import { processBatchesWithState } from './batchProcessing.js';
@@ -47,9 +55,29 @@ function returned(id: string, name: string, topicImportance: SubjectInProgress['
     };
 }
 
-function batchResponse(subjects: SubjectInProgress[]) {
-    const result: BatchProcessingResult = { segmentSummaries: [], subjects, utteranceStatuses: [], meetingProgressSummary: 'progress' } as BatchProcessingResult;
+function batchResponse(subjects: SubjectInProgress[], utteranceStatuses: UtteranceStatus[] = []) {
+    const result: BatchProcessingResult = { segmentSummaries: [], subjects, utteranceStatuses, meetingProgressSummary: 'progress' } as BatchProcessingResult;
     return { result, usage: {}, maxTokens: 128000, resolvedModel: 'test-model', batchMode: false } as never;
+}
+
+function oneBatchTranscript(): CompressedTranscript {
+    return [{
+        speakerSegmentId: 'seg-1',
+        speakerId: null,
+        speakerName: 'Speaker 1',
+        speakerParty: null,
+        speakerRole: null,
+        text: 'discussion text',
+        utterances: [{ utteranceId: 'utt-1', text: 'hello', startTimestamp: 1, endTimestamp: 2 }],
+    }] as unknown as CompressedTranscript;
+}
+
+function existingSubject(id: string) {
+    return { id, name: 'A', description: 'Agenda text for A', agendaItemIndex: 1, introducedByPersonId: null, locationText: null, topicLabel: null, topicImportance: 'normal', proximityImportance: 'none' };
+}
+
+function degenerateResponse(subjectId: string) {
+    return batchResponse([], [{ utteranceId: 'utt-1', status: DiscussionStatus.SUBJECT_DISCUSSION, subjectId }]);
 }
 
 describe('processBatchesWithState and importance', () => {
@@ -104,5 +132,59 @@ describe('processBatchesWithState and importance', () => {
             E: ['doNotNotify', 'none'],
             Announcements: ['doNotNotify', 'none'],     // created in batch 1 under a temporary id
         });
+    });
+});
+
+describe('processBatchesWithState and degenerate batches', () => {
+    beforeEach(() => mockAiChat.mockReset());
+
+    it('retries a batch that returns no subjects for a discussion and uses the recovered subjects', async () => {
+        const ids = new IdCompressor();
+        const a = ids.addLongId('subject-a');
+
+        mockAiChat
+            .mockResolvedValueOnce(degenerateResponse(a))
+            .mockResolvedValueOnce(batchResponse([returned(a, 'A', 'normal', 'none')]));
+
+        const { subjects } = await processBatchesWithState(
+            { transcript: oneBatchTranscript(), existingSubjects: [existingSubject(a)], cityName: 'City', date: '2026-10-21', topicLabels: [] },
+            ids,
+            () => {},
+        );
+
+        expect(mockAiChat).toHaveBeenCalledTimes(2);
+        expect(subjects.find(s => s.id === a)?.description).toBe('Description for A');
+    });
+
+    it('rejects when every attempt returns no subjects for a discussion', async () => {
+        const ids = new IdCompressor();
+        const a = ids.addLongId('subject-a');
+
+        mockAiChat.mockResolvedValue(degenerateResponse(a));
+
+        await expect(processBatchesWithState(
+            { transcript: oneBatchTranscript(), existingSubjects: [existingSubject(a)], cityName: 'City', date: '2026-10-21', topicLabels: [] },
+            ids,
+            () => {},
+        )).rejects.toThrow(/no subjects/i);
+
+        // First attempt plus the three retries the loop allows a failed batch.
+        expect(mockAiChat).toHaveBeenCalledTimes(4);
+    });
+
+    it('accepts a batch with no subjects and no discussion, keeping the previous subjects', async () => {
+        const ids = new IdCompressor();
+        const a = ids.addLongId('subject-a');
+
+        mockAiChat.mockResolvedValueOnce(batchResponse([], [{ utteranceId: 'utt-1', status: DiscussionStatus.OTHER, subjectId: null }]));
+
+        const { subjects } = await processBatchesWithState(
+            { transcript: oneBatchTranscript(), existingSubjects: [existingSubject(a)], cityName: 'City', date: '2026-10-21', topicLabels: [] },
+            ids,
+            () => {},
+        );
+
+        expect(mockAiChat).toHaveBeenCalledTimes(1);
+        expect(subjects.find(s => s.id === a)?.description).toBe('Agenda text for A');
     });
 });

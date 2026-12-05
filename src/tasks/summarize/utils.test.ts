@@ -6,7 +6,8 @@ import {
   splitTranscript,
   initializeSubjectsFromExisting,
   subjectsOmittedFromBatch,
-  carryImportance
+  carryImportance,
+  isDegenerateBatch
 } from './utils.js';
 import type { SubjectInProgress } from './types.js';
 
@@ -308,5 +309,23 @@ describe('carryImportance', () => {
     const returned = [subject('new', { proximityImportance: 'near' })];
     carryImportance(returned, []);
     expect([returned[0].topicImportance, returned[0].proximityImportance]).toEqual(['doNotNotify', 'none']);
+  });
+});
+
+describe('isDegenerateBatch', () => {
+  const status = (s: DiscussionStatus) => ({ utteranceId: 'utt-1', status: s, subjectId: 'a' });
+
+  it('flags no subjects with discussion utterances', () => {
+    expect(isDegenerateBatch({ subjects: [], utteranceStatuses: [status(DiscussionStatus.SUBJECT_DISCUSSION)] })).toBe(true);
+  });
+
+  it('does not flag subjects returned with discussion utterances', () => {
+    const subject = { id: 'a' } as SubjectInProgress;
+    expect(isDegenerateBatch({ subjects: [subject], utteranceStatuses: [status(DiscussionStatus.SUBJECT_DISCUSSION)] })).toBe(false);
+  });
+
+  it('does not flag no subjects without discussion utterances', () => {
+    expect(isDegenerateBatch({ subjects: [], utteranceStatuses: [status(DiscussionStatus.OTHER)] })).toBe(false);
+    expect(isDegenerateBatch({ subjects: [], utteranceStatuses: [] })).toBe(false);
   });
 });
