@@ -1,5 +1,5 @@
 import type Anthropic from '@anthropic-ai/sdk';
-import { archiveKeys, configuredArchive, type ArchiveStore } from '../archive/store.js';
+import { ArchiveLayerError, archiveKeys, configuredArchive, type ArchiveStore } from '../archive/store.js';
 
 /** The full API message is kept, not just its text: replay must return citations and server tool results too. */
 export type StoredResponse = {
@@ -39,6 +39,8 @@ export async function getResponse(cacheKey: string, archive: ArchiveStore | null
         if (!body) return null;
         return JSON.parse(body.toString('utf8')) as StoredResponse;
     } catch (e) {
+        // A layer that couldn't be read isn't a miss: going live on it would pay for calls that are recorded.
+        if (e instanceof ArchiveLayerError) throw e;
         console.error(`Response store: archive read failed for ${cacheKey.slice(0, 12)}:`, e instanceof Error ? e.message : e);
         return null;
     }

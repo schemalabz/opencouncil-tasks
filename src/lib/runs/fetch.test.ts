@@ -3,8 +3,8 @@ import os from 'os';
 import path from 'path';
 import { gzipSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { fsStore, type ArchiveStore } from '../archive/store.js';
-import { fetchRun, listRuns } from './fetch.js';
+import { fsStore, layeredStore, type ArchiveStore } from '../archive/store.js';
+import { fetchRun, listRuns, requireArchivedRun } from './fetch.js';
 import { archiveRun, makeCall } from './fixtures.js';
 
 const summarizeResult = { speakerSegmentSummaries: [], subjects: [], utteranceDiscussionStatuses: [] };
@@ -89,7 +89,7 @@ describe('runs from the archive', () => {
     it('refuses runs that cannot be compared', async () => {
         await expect(fetchRun(ids.C, store)).rejects.toThrow(/not a summarize result/);
         await expect(fetchRun(ids.E, store)).rejects.toThrow(/failed run: boom/);
-        await expect(fetchRun('f'.repeat(32), store)).rejects.toThrow(/not found/);
+        await expect(fetchRun('f'.repeat(32), store)).rejects.toThrow(/is not in /);
     });
 
     it('fingerprints prompts independently of call order and repeats', async () => {
@@ -99,5 +99,21 @@ describe('runs from the archive', () => {
         await archiveRun(store, { taskType: 'demo', taskVersion: 1, env: 'eval' }, { calls: [makeCall('1', { systemHash: y }), makeCall('2', { systemHash: x }), makeCall('3', { systemHash: y })] });
         const [first, second] = await listRuns({ env: 'eval' }, store);
         expect(first.promptsHash).toBe(second.promptsHash);
+    });
+});
+
+const missingId = 'ab'.repeat(16);
+
+describe('a run that is not found', () => {
+    it('says this machine reads no shared archive, and how to fix that', async () => {
+        await expect(requireArchivedRun(missingId, fsStore('/tmp/nf-local'))).rejects.toThrow(
+            /not in file:\/\/\/tmp\/nf-local\. No shared archives are configured.*ARCHIVE_READ_URLS.*getting-access/,
+        );
+    });
+
+    it('names every archive searched, and how a colleague shares theirs', async () => {
+        await expect(requireArchivedRun(missingId, layeredStore(fsStore('/tmp/nf-local'), [fsStore('/tmp/nf-team')]))).rejects.toThrow(
+            `not in file:///tmp/nf-local (+ read: file:///tmp/nf-team). If someone else recorded it on their machine, they can share it with: eval publish --trace ${missingId}`,
+        );
     });
 });

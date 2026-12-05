@@ -1,20 +1,21 @@
 import fs from 'fs';
 import type { Command } from 'commander';
-import { openArchive } from '../lib/archive/store.js';
+import Anthropic from '@anthropic-ai/sdk';
+import { layeredStore, openArchive, readArchiveUrls } from '../lib/archive/store.js';
 import { drainSpool } from '../lib/archive/spool.js';
 import { importLangfuseRuns } from '../lib/runs/langfuseImport.js';
 import { cassetteFromCalls } from '../lib/llm/cassette.js';
 import type { CallPolicy } from '../lib/llm/callPolicy.js';
 import type { RunEnv } from '../lib/telemetry/context.js';
 import { collect, parseEnvOption, parseIntOption, parsePositiveIntOption, parseUsdOption } from '../cliOptions.js';
-import { readArchivedRun } from '../lib/telemetry/archiveSink.js';
+import { requireArchivedRun } from '../lib/runs/fetch.js';
 import { flushTelemetry } from '../lib/telemetry/telemetry.js';
 import { getDataDir } from '../lib/dataDir.js';
 import { lintCases } from './cases/lint.js';
 import { casesRoot, locateCase, privateCasesRoot, readCase, regenerateCase, writeCase } from './cases/caseStore.js';
 import { settledByPerson } from './types.js';
 import { getSuite } from './suites/registry.js';
-import { isTaskName, runTask } from './taskRunner.js';
+import { isTaskName, requestFromRecording, runTask } from './taskRunner.js';
 import type { TaskName } from '../tasks/registry.js';
 import { parseOverrides } from './run/variants.js';
 import { registerRunCommands } from './runCommands.js';
@@ -22,6 +23,9 @@ import { registerCheckCommands } from './checkCommands.js';
 import { registerReviewCommands } from './reviewCommands.js';
 import { registerTelemetryCommands } from './telemetryCommands.js';
 import { settleMonitoring, startMonitoring } from './monitor/postTask.js';
+import { formatChecks, runSelftest } from './archiveSelftest.js';
+import { publishReview, publishRun, publishTrace, shareRecording, type PublishTally, type PublishTargets } from './publish.js';
+import { whoAmI } from '../lib/whoAmI.js';
 
 /** A meeting payload from a saved file, or from opencouncil's public endpoint for cityId/meetingId. */
 async function readMeetingPayload(ref: string, baseUrl: string): Promise<{ meeting: string; payload: unknown }> {
@@ -40,6 +44,14 @@ async function readMeetingPayload(ref: string, baseUrl: string): Promise<{ meeti
     return { meeting: ref, payload };
 }
 
+/** This machine's archive and the team's, as eval publish and case promotion use them. */
+function publishTargets(): PublishTargets {
+    return {
+        write: openArchive(process.env.ARCHIVE_URL ?? `file://${getDataDir()}/archive`),
+        publish: process.env.ARCHIVE_PUBLISH_URL ? openArchive(process.env.ARCHIVE_PUBLISH_URL) : null,
+    };
+}
+
 export function registerEvalCommands(program: Command): void {
     const evalCmd = program.command('eval').description('Evaluation pipeline: run tasks under a call policy, replay recorded runs, manage the archive');
     // Servers archive only to an explicit ARCHIVE_URL; on a dev machine eval commands default to the data dir.
@@ -48,7 +60,7 @@ export function registerEvalCommands(program: Command): void {
     evalCmd.command('task')
         .command('run <taskName>')
         .description('Run a registered task with a request file, recording every LLM call to the archive')
-        .requiredOption('--request <file>', 'request JSON file, or - for stdin')
+        .option('--request <file>', "request JSON file, or - for stdin; with --cassette, defaults to that run's recorded request")
         .option('--env <env>', 'run environment tag: development | eval', parseEnvOption, 'development')
         .option('--replay', 'serve every LLM call from recordings (no network); see --live and --cassette')
         .option('--cassette <traceId>', 'replay strictly from this archived run, in recorded order')
@@ -60,10 +72,17 @@ export function registerEvalCommands(program: Command): void {
         .option('--meeting <cityId/meetingId>', 'meeting the run belongs to (for telemetry)')
         .option('--sinks <list>', 'telemetry sinks for this run (archive,langfuse,posthog)')
         .option('--out <file>', 'write {traceId, result, costUsd, liveCalls} as JSON')
-        .action(async (taskName: string, opts: { request: string; env: RunEnv; replay?: boolean; cassette?: string; live: string[]; onMiss: string; override: string[]; cacheRead: boolean; budgetUsd: number; meeting?: string; sinks?: string; out?: string }) => {
+        .action(async (taskName: string, opts: { request?: string; env: RunEnv; replay?: boolean; cassette?: string; live: string[]; onMiss: string; override: string[]; cacheRead: boolean; budgetUsd: number; meeting?: string; sinks?: string; out?: string }) => {
             if (!(await isTaskName(taskName))) throw new Error(`Unknown task "${taskName}"`);
+            if (!opts.request && !opts.cassette) program.error('error: --request is required without --cassette');
             if (opts.sinks) process.env.TELEMETRY_SINKS = opts.sinks;
-            const request = JSON.parse(opts.request === '-' ? fs.readFileSync(0, 'utf8') : fs.readFileSync(opts.request, 'utf8'));
+            const recorded = opts.cassette ? await requireArchivedRun(opts.cassette) : null;
+            let request: unknown;
+            if (opts.request) request = JSON.parse(opts.request === '-' ? fs.readFileSync(0, 'utf8') : fs.readFileSync(opts.request, 'utf8'));
+            else {
+                try { request = requestFromRecording(taskName as TaskName, recorded!); }
+                catch (e) { program.error(`error: ${(e as Error).message}`); }
+            }
             const policy: Partial<CallPolicy> = {
                 mode: opts.replay || opts.cassette ? 'replay' : 'live',
                 live: opts.live,
@@ -72,14 +91,10 @@ export function registerEvalCommands(program: Command): void {
                 budget: { limitUsd: opts.budgetUsd, spentUsd: 0 },
                 ...(opts.cacheRead === false && { cacheRead: false }),
             };
-            if (opts.cassette) {
-                const recorded = await readArchivedRun(opts.cassette);
-                if (!recorded) throw new Error(`No archived run with trace id ${opts.cassette}`);
-                policy.cassette = cassetteFromCalls(recorded.calls);
-            }
+            if (recorded) policy.cassette = cassetteFromCalls(recorded.calls);
             const started = Date.now();
             const stopMonitoring = startMonitoring();
-            const out = await runTask(taskName as TaskName, request, { env: opts.env, policy, meeting: opts.meeting });
+            const out = await runTask(taskName as TaskName, request, { env: opts.env, policy, meeting: opts.meeting ?? recorded?.run.meeting });
             const replayed = out.calls.filter(c => c.response?.replayed).length;
             console.log(`\n${taskName}: trace ${out.traceId} · ${out.calls.length} calls (${out.liveCalls} live, ${replayed} replayed) · $${out.costUsd.toFixed(4)} · ${((Date.now() - started) / 1000).toFixed(1)}s`);
             if (opts.out) fs.writeFileSync(opts.out, JSON.stringify({ traceId: out.traceId, result: out.result, costUsd: out.costUsd, liveCalls: out.liveCalls, calls: out.calls.length }, null, 2));
@@ -107,12 +122,14 @@ export function registerEvalCommands(program: Command): void {
             if (!suite.caseFromRun) throw new Error(`Suite ${suiteId} does not build cases from recorded runs`);
             if (o.meeting && traceIds.length !== 1) throw new Error('--meeting names the meeting of a single run');
             for (const traceId of traceIds) {
-                const recorded = await readArchivedRun(traceId);
-                if (!recorded) throw new Error(`No archived run with trace id ${traceId}`);
+                const recorded = await requireArchivedRun(traceId);
+                // The case is built first: a run that can't become one is not published.
                 const drafted = suite.caseFromRun(recorded, { meeting: o.meeting });
                 const found = locateCase(drafted.id);
                 const existing = found?.case;
                 const c = regenerateCase(drafted, existing);
+                const shared = await shareRecording(traceId, openArchive(), publishTargets(), { by: whoAmI() });
+                if (shared) console.log(shared);
                 const file = writeCase(c, found?.root);
                 const settled = Object.values(existing?.expect ?? {}).filter(settledByPerson).length;
                 console.log(`${existing ? 'updated' : 'wrote  '} ${file}  (${Object.keys(c.expect).length} expected fields, ${settled} kept as settled, cluster ${c.cluster}, ${c.split})`);
@@ -138,6 +155,33 @@ export function registerEvalCommands(program: Command): void {
             }
         });
 
+    evalCmd.command('publish [suite] [runIds...]')
+        .description('Share with the team (ARCHIVE_PUBLISH_URL) what a PR cites or a colleague should see: eval runs of a suite with their recorded task runs, single task runs (--trace), or review batches (--review). Copies from this machine\'s archive; safe to repeat')
+        .option('--trace <traceId...>', 'recorded task runs to share')
+        .option('--review <batchId...>', 'review batches to share, with the preferences they settled')
+        .option('--from <url>', 'archive to copy from (default: ARCHIVE_URL, this machine\'s)')
+        .option('--to <url>', 'archive to copy to (default: ARCHIVE_PUBLISH_URL)')
+        .action(async (suite: string | undefined, runIds: string[], o: { trace?: string[]; review?: string[]; from?: string; to?: string }) => {
+            const targets = publishTargets();
+            const from = o.from ? openArchive(o.from) : targets.write;
+            // A run replayed here references blobs that only the read archives hold.
+            const deps = o.from ? layeredStore(from, readArchiveUrls().map(u => openArchive(u))) : openArchive();
+            const to = o.to ? openArchive(o.to) : targets.publish;
+            if (!to) throw new Error('Nowhere to publish: set ARCHIVE_PUBLISH_URL to the team bucket (docs/evals.md#publishing)');
+            if (!o.trace?.length && !o.review?.length && !(suite && runIds.length)) throw new Error('Name eval runs (<suite> <runId...>), --trace or --review');
+            const who = { by: whoAmI() };
+            const report = (what: string, t: PublishTally) =>
+                console.log(`${what}: ${t.copied} copied, ${t.present} already there${t.missing.length ? `, ${t.missing.length} missing (${t.missing.slice(0, 3).join(', ')}${t.missing.length > 3 ? ', …' : ''})` : ''}`);
+            for (const runId of suite ? runIds : []) {
+                const { tally, manifest } = await publishRun(suite!, runId, from, to, who, deps);
+                if (manifest.gitDirty) console.warn(`warning: ${suite}/${runId} ran on a checkout with uncommitted changes (${manifest.gitRef}); its code can't be reproduced from git`);
+                report(`${suite}/${runId}`, tally);
+            }
+            for (const traceId of o.trace ?? []) report(`trace ${traceId}`, await publishTrace(traceId, from, to, who, deps));
+            for (const batchId of o.review ?? []) report(`review ${batchId}`, await publishReview(batchId, from, to, who, deps));
+            console.log(`published by ${who.by} to ${to.url}`);
+        });
+
     registerRunCommands(evalCmd);
     registerCheckCommands(evalCmd);
     registerReviewCommands(evalCmd);
@@ -145,16 +189,17 @@ export function registerEvalCommands(program: Command): void {
 
     const archive = evalCmd.command('archive').description('The long-term archive of calls, runs and blobs');
     archive.command('selftest')
-        .description('Write, read and list a probe object in the configured archive')
+        .description('Check this machine\'s setup: the write archive, each read archive, the publish target, that read archives refuse writes, and the model key')
         .action(async () => {
             const store = openArchive();
-            const key = `selftest/${process.pid}-${Date.now()}`;
-            await store.put(key, 'probe', 'text/plain');
-            const back = (await store.get(key))?.toString();
-            let listed = false;
-            for await (const k of store.list('selftest/')) if (k === key) listed = true;
-            if (back !== 'probe' || !listed) throw new Error(`archive selftest failed (read ${back}, listed ${listed})`);
-            console.log(`archive ok ${store.url}`);
+            const checks = await runSelftest({
+                ...publishTargets(),
+                reads: readArchiveUrls().map(u => openArchive(u)),
+                model: async () => { await new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY }).models.list({ limit: 1 }); },
+                env: process.env,
+            });
+            console.log(formatChecks(checks, store.url));
+            if (checks.some(c => !c.ok)) process.exitCode = 1;
         });
     archive.command('drain')
         .description('Resend archive writes spooled locally after a failure')

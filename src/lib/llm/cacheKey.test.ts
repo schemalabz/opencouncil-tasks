@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type Anthropic from '@anthropic-ai/sdk';
-import { canonicalJson, computeCacheKey, requestEffort, sanitizeParams } from './cacheKey.js';
+import { blobRefs, canonicalJson, computeCacheKey, requestEffort, sanitizeParams } from './cacheKey.js';
 
 type Params = Anthropic.Messages.MessageCreateParamsNonStreaming;
 const base: Params = {
@@ -57,5 +57,13 @@ describe('sanitizeParams', () => {
     });
     it('exposes the effort level', () => {
         expect(requestEffort(sanitizeParams({ ...base, output_config: { effort: 'high' } } as Params).request)).toBe('high');
+    });
+});
+
+describe('blobRefs', () => {
+    it('lists every blob sanitizeParams stored for the request', () => {
+        const { request, blobs } = sanitizeParams({ ...base, messages: [pdfMessage('%PDF-1.7 fake'), { role: 'user', content: 'Read it.' }] } as Params);
+        expect(blobs).toHaveLength(3);
+        expect(blobRefs(request).sort()).toEqual(blobs.map(b => b.sha256).sort());
     });
 });

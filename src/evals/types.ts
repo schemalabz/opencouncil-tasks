@@ -88,6 +88,8 @@ export type RunManifest = {
     caseSetSha: string;
     gitRef: string;
     gitDirty: boolean;
+    /** Who ran it; absent on runs from before it was recorded. */
+    by?: string;
     startedAt: string;
     finishedAt?: string;
     spentUsd: number;

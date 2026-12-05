@@ -7,6 +7,12 @@
 #   scripts/archive-minio.sh stop
 #   eval "$(scripts/archive-minio.sh env)"
 #
+# A rehearsal of the shared setup (docs/evals.md#setting-up), offline: production's and
+# the team's buckets under their real names, and an engineer key that can read the
+# first and read and write the second.
+#   scripts/archive-minio.sh shared            # start, create both buckets and the engineer user
+#   eval "$(scripts/archive-minio.sh env-shared)"
+#
 # Prerequisites: nix develop shell (provides minio, mc)
 #
 set -euo pipefail
@@ -22,6 +28,10 @@ ROOT_USER=evalarchive
 ROOT_PASSWORD=evalarchive-secret
 BUCKET=opencouncil-eval-archive
 ENDPOINT="http://127.0.0.1:$API_PORT"
+PROD_BUCKET=opencouncil-tasks-archive
+TEAM_BUCKET=opencouncil-tasks-eval
+ENGINEER_USER=engineer
+ENGINEER_SECRET=engineer-secret
 
 is_running() {
     [[ -f "$PID_FILE" ]] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null
@@ -72,6 +82,29 @@ start() {
     echo "Bucket '$BUCKET' ready (private)."
 }
 
+shared() {
+    start
+    mc mb --ignore-existing "evalarchive/$PROD_BUCKET" "evalarchive/$TEAM_BUCKET" >/dev/null
+    mc anonymous set none "evalarchive/$PROD_BUCKET" >/dev/null
+    mc anonymous set none "evalarchive/$TEAM_BUCKET" >/dev/null
+    local policy="$DATA_DIR/shared-engineer.json"
+    cat >"$policy" <<JSON
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    { "Effect": "Allow", "Action": ["s3:GetObject", "s3:ListBucket", "s3:GetBucketLocation"],
+      "Resource": ["arn:aws:s3:::$PROD_BUCKET", "arn:aws:s3:::$PROD_BUCKET/*"] },
+    { "Effect": "Allow", "Action": ["s3:*"],
+      "Resource": ["arn:aws:s3:::$TEAM_BUCKET", "arn:aws:s3:::$TEAM_BUCKET/*"] }
+  ]
+}
+JSON
+    mc admin user add evalarchive "$ENGINEER_USER" "$ENGINEER_SECRET" >/dev/null
+    mc admin policy create evalarchive shared-engineer "$policy" >/dev/null
+    mc admin policy attach evalarchive shared-engineer --user "$ENGINEER_USER" >/dev/null 2>&1 || true
+    echo "Buckets '$PROD_BUCKET' (engineer: read) and '$TEAM_BUCKET' (engineer: read/write) ready."
+}
+
 stop() {
     if is_running; then
         local pid
@@ -90,12 +123,16 @@ stop() {
 
 case "${1:-}" in
     start) start ;;
+    shared) shared ;;
     stop) stop ;;
     env)
         echo "export ARCHIVE_URL=s3://$BUCKET ARCHIVE_S3_ENDPOINT=$ENDPOINT ARCHIVE_S3_KEY=$ROOT_USER ARCHIVE_S3_SECRET=$ROOT_PASSWORD"
         ;;
+    env-shared)
+        echo "export ARCHIVE_READ_URLS=s3://$TEAM_BUCKET,s3://$PROD_BUCKET ARCHIVE_PUBLISH_URL=s3://$TEAM_BUCKET ARCHIVE_S3_ENDPOINT=$ENDPOINT ARCHIVE_S3_KEY=$ENGINEER_USER ARCHIVE_S3_SECRET=$ENGINEER_SECRET"
+        ;;
     *)
-        echo "Usage: $0 start|stop|env" >&2
+        echo "Usage: $0 start|stop|env|shared|env-shared" >&2
         exit 1
         ;;
 esac

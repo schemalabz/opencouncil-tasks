@@ -56,6 +56,6 @@ describe('showRun', () => {
 
     it('fails clearly for an unknown trace id', async () => {
         const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'runs-show-'));
-        await expect(showRun('f'.repeat(32), fsStore(dir))).rejects.toThrow(/not found in the archive/);
+        await expect(showRun('f'.repeat(32), fsStore(dir))).rejects.toThrow(/is not in file:/);
     });
 });

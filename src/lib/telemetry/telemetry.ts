@@ -1,4 +1,5 @@
 import type { CallBlob, CallRecord } from '../llm/callRecord.js';
+import { redactCallbackToken } from './redact.js';
 import { isCancellation } from '../taskControl.js';
 import { getRunState, newSpanId, newTraceId, runWithRunState, type PhaseInfo, type RunInfo, type RunState } from './context.js';
 import type { RunOutcome, TelemetrySink } from './sink.js';
@@ -115,7 +116,8 @@ export type RunStart = Omit<RunInfo, 'traceId' | 'startedAt'> & { traceId?: stri
  * flushes never change `fn`'s outcome.
  */
 export async function runWithTelemetry<R>(start: RunStart, fn: () => Promise<R>): Promise<R> {
-    const run: RunInfo = { ...start, traceId: start.traceId ?? newTraceId(), startedAt: new Date().toISOString() };
+    // Recording is the first point the callback token is no longer needed, and every sink takes the run from here.
+    const run: RunInfo = { ...start, input: redactCallbackToken(start.input), traceId: start.traceId ?? newTraceId(), startedAt: new Date().toISOString() };
     const state: RunState = { run, phases: [], calls: [] };
     const active = activeSinks();
     for (const sink of active) {

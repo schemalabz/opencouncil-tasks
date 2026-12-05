@@ -54,7 +54,7 @@ Copy the example environment file:
 cp .env.example .env
 ```
 
-Then edit the file to include your specific [configuration values](#configuration).
+Then edit the file to include your specific [configuration values](#configuration). To test changes to the LLM tasks against production runs, also see [Access and setup](docs/evals.md#access-and-setup).
 
 
 ### Docker Setup (Recommended)

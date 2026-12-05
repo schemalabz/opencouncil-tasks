@@ -96,6 +96,21 @@ export function sanitizeParams(params: Anthropic.Messages.MessageCreateParamsNon
     return { request, blobs: [...blobs.values()] };
 }
 
+/** Every blob a sanitised request points at: what sanitizeParams above moved out of it. */
+export function blobRefs(request: CallRequest): string[] {
+    const refs = new Set<string>();
+    if (request.system?.hash) refs.add(request.system.hash);
+    const schema = (request.output_config as { format?: { schema?: { hash?: string } } } | undefined)?.format?.schema?.hash;
+    if (schema) refs.add(schema);
+    for (const m of request.messages ?? []) {
+        if (!Array.isArray(m.content)) continue;
+        for (const block of m.content as Array<{ source?: { type?: string; sha256?: string } }>) {
+            if (block.source?.type === 'blob' && block.source.sha256) refs.add(block.source.sha256);
+        }
+    }
+    return [...refs];
+}
+
 export function requestEffort(request: CallRequest): string | undefined {
     return (request.output_config as { effort?: string } | undefined)?.effort;
 }

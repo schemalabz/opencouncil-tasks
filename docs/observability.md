@@ -1,6 +1,6 @@
 # Observability (Langfuse)
 
-Every task run is one telemetry run: each LLM call becomes a call record, and the records go to the sinks `TELEMETRY_SINKS` names (default `archive,langfuse,posthog`), each a no-op without its credentials. The archive (`ARCHIVE_URL`) is the record of truth, read by the `runs` and `eval` commands; see [evals.md](./evals.md). This page covers the Langfuse sink.
+Every task run is one telemetry run: each LLM call becomes a call record, and the records go to the sinks `TELEMETRY_SINKS` names (default `archive,langfuse,posthog`), each a no-op without its credentials. The archive (`ARCHIVE_URL`) is the record of truth, read by the `runs` and `eval` commands; see [evals.md](./evals.md), and [Where runs are recorded](./evals.md#where-runs-are-recorded) for what each sink holds and what can be replayed. This page covers the Langfuse sink.
 
 ## Setup
 

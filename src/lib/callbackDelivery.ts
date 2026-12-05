@@ -85,10 +85,9 @@ export const deliverTerminalCallback = async (
     // even that failed put it in the log — the last copy of the result, in the only place
     // that still ships off the box.
     //
-    // The URL goes in token and all, because that is the whole point: re-delivering by hand
-    // means POSTing the payload back, and a result with no destination is only half a
-    // recovery. It widens nothing — TaskManager logs the same URL on every attempt, so any
-    // log that reaches this line already carries the token nine times over.
+    // The URL goes in token and all, on purpose: re-delivering by hand means POSTing the
+    // payload back, and a result with no destination is only half a recovery. This is the
+    // one log line that still carries the token.
     const giveUp = async (): Promise<void> => {
         console.error(`Callback for ${taskType} undeliverable after ${attempts} attempt(s): ${last.status ?? last.error}`);
         await persist();

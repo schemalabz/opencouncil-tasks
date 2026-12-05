@@ -36,6 +36,15 @@ describe('runWithTelemetry', () => {
         expect(sink.events).toEqual([`start:${id}`, `call:one:${id}:Phase 1`, 'phase:Phase 1', `call:two:${id}:-`, `end:${id}:success:2`]);
     });
 
+    it('records the request without its callback token', async () => {
+        const seen: unknown[] = [];
+        configureSinks([{ name: 'rec', onRunStart: run => { seen.push(run.input); } }]);
+        const input = { callbackUrl: 'https://opencouncil.gr/api/cities/c/meetings/m/taskStatuses/s?token=secret' };
+        await runWithTelemetry({ ...start, input }, async () => 'ok');
+        expect(seen).toEqual([{ callbackUrl: 'https://opencouncil.gr/api/cities/c/meetings/m/taskStatuses/s' }]);
+        expect(input.callbackUrl).toContain('token=secret');
+    });
+
     it('keeps the task result when a sink throws', async () => {
         const bad: TelemetrySink = { name: 'bad', onCall: () => { throw new Error('boom'); }, onRunEnd: () => { throw new Error('boom'); } };
         const good = recordingSink();

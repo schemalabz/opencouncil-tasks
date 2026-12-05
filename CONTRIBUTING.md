@@ -12,6 +12,8 @@ npm test
 
 **Docker:** See [README.md](./README.md) for container-based setup.
 
+**Evals and production runs:** testing a change to an LLM task replays production's runs, which needs an archive key: see [docs/evals.md#access-and-setup](./docs/evals.md#access-and-setup).
+
 **Manual:**
 
 ```bash
