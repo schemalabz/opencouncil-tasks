@@ -64,7 +64,8 @@ export function createPipeline(deps: PipelineDeps): Task<Omit<TranscribeRequest,
             }, () => { });
 
         // Start Mux asset creation early so it runs in parallel with diarization/transcription.
-        // The playback ID is available immediately — Mux processes the video asynchronously.
+        // createMuxAsset resolves only once the asset is ready (polling Mux), so awaiting
+        // muxPromise below confirms readiness before the result returns its playback ID.
         // Suppress unhandled rejection since we handle errors when we await later.
         const muxPromise = combinedVideoUploadPromise.then(async (urls) => {
             if (urls.length !== 1) throw new Error("Expected a single video URL");
