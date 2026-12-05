@@ -20,7 +20,8 @@ import {
     initializeSubjectsFromExisting,
     carryImportance,
     subjectsOmittedFromBatch,
-    getStatusEmoji
+    getStatusEmoji,
+    isDegenerateBatch
 } from "./utils.js";
 
 /**
@@ -127,6 +128,22 @@ export async function processBatchesWithState(
                 batchResult = response.result;
                 batchUsage = response.usage;
                 batchMaxTokens = response.maxTokens;
+                // Validate the model output before it may advance the state.
+                // A degenerate result (see isDegenerateBatch) is retried like
+                // a transient failure, on any batch index: accepting it loses
+                // the subjects this batch touched for good. The conversation
+                // state is untouched, so the retry sees the same subjects.
+                if (isDegenerateBatch(batchResult)) {
+                    const discussionUtterances = batchResult.utteranceStatuses.filter(s => s.status === DiscussionStatus.SUBJECT_DISCUSSION).length;
+                    if (attempt <= MAX_BATCH_RETRIES) {
+                        console.error(`\n   🚨 DEGENERATE BATCH: LLM returned 0 subjects but ${discussionUtterances} SUBJECT_DISCUSSION utterances`);
+                        console.log(`\n⚠️  Batch ${i + 1}/${batches.length} was degenerate (attempt ${attempt}/${MAX_BATCH_RETRIES}), retrying in ${BATCH_RETRY_DELAY_MS / 1000}s...`);
+                        await abortableSleep(BATCH_RETRY_DELAY_MS, getTaskControl()?.cancel.signal);
+                        throwIfCancelled();
+                        continue;
+                    }
+                    throw new Error(`Batch ${i + 1}/${batches.length} returned no subjects for ${discussionUtterances} SUBJECT_DISCUSSION utterances after ${attempt} attempts; refusing to accept a degenerate batch result`);
+                }
                 if (resolvedModel === undefined) {
                     resolvedModel = response.resolvedModel;
                     batchMode = response.batchMode;
@@ -174,12 +191,8 @@ export async function processBatchesWithState(
         });
         batchStats.push({ segments: batchSegments, utterances: batchUtterances, inputChars: batchInputChars, outputTokens: batchUsage.output_tokens, maxTokens: batchMaxTokens });
 
-        // Detect degenerate response: LLM returned utterance statuses pointing to subjects it didn't include
-        const discussionUtterances = batchResult.utteranceStatuses.filter(s => s.status === DiscussionStatus.SUBJECT_DISCUSSION).length;
-        if (batchResult.subjects.length === 0 && discussionUtterances > 0) {
-            console.error(`\n   🚨 DEGENERATE BATCH: LLM returned 0 subjects but ${discussionUtterances} SUBJECT_DISCUSSION utterances`);
-            console.error(`   This batch's transcript will NOT be incorporated into subject descriptions.`);
-        }
+        // Degenerate results never reach here: they are retried or rejected
+        // in the attempt loop above, before any state advances.
 
         allSummaries.push(...batchResult.segmentSummaries);
         carryImportance(batchResult.subjects, conversationState.subjects);

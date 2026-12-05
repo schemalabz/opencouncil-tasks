@@ -4,7 +4,7 @@
  */
 
 import { DiscussionStatus, DiscussionRange } from "../../types.js";
-import { CompressedTranscript, SubjectInProgress } from "./types.js";
+import { BatchProcessingResult, CompressedTranscript, SubjectInProgress } from "./types.js";
 
 /**
  * Word count target for summaries (configurable constant)
@@ -121,6 +121,24 @@ export function subjectsOmittedFromBatch(
             discussedIn: s.discussedIn || null,
             speakerContributions: []
         }));
+}
+
+/**
+ * A degenerate batch result: the model returned no subjects while its
+ * utterance statuses say utterances discussed one. Model output is
+ * untrusted here, so the batch loop validates it before the result may
+ * advance the conversation state. Accepting it would drop every subject
+ * the batch touched, including ones it created, and later batches never
+ * see them again because they only receive the subject list.
+ *
+ * A batch with no subjects and no discussion is not degenerate: a purely
+ * procedural part of a meeting legitimately discusses no subject.
+ */
+export function isDegenerateBatch(
+    result: Pick<BatchProcessingResult, 'subjects' | 'utteranceStatuses'>
+): boolean {
+    return result.subjects.length === 0
+        && result.utteranceStatuses.some(s => s.status === DiscussionStatus.SUBJECT_DISCUSSION);
 }
 
 // convertRangesToUtteranceStatuses function has been DELETED
