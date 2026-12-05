@@ -21,8 +21,24 @@ function createResponse(ok: boolean, body: unknown, status?: number): Response {
 }
 
 const MUX_ASSET = {
-    data: { id: "asset-123", playback_ids: [{ id: "playback-abc" }] },
+    data: { id: "asset-123", status: "ready", playback_ids: [{ id: "playback-abc" }] },
 };
+
+function assetWithStatus(status: string, extra: Record<string, unknown> = {}): unknown {
+    return { data: { id: "asset-123", status, playback_ids: [{ id: "playback-abc" }], ...extra } };
+}
+
+// A fake clock that `sleep` advances, so readiness timeouts run without real waiting
+// (same pattern as downloadUntilComplete tests in downloadYTV.test.ts).
+function fakeClock() {
+    let t = 0;
+    return {
+        now: () => t,
+        sleep: vi.fn(async (ms: number) => { t += ms; }),
+    };
+}
+
+const FAST_POLL = { pollIntervalMs: 1_000, readyTimeoutMs: 60_000 };
 
 describe("createMuxAsset", () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -61,7 +77,7 @@ describe("createMuxAsset", () => {
             .rejects.toThrow("Mux asset creation failed (HTTP 400): Bad Request");
     });
 
-    it("returns playback ID and asset ID immediately", async () => {
+    it("returns playback ID and asset ID immediately when already ready", async () => {
         fetchSpy.mockResolvedValueOnce(createResponse(true, MUX_ASSET));
 
         const result = await createMuxAsset("https://example.com/video.mp4");
@@ -73,6 +89,78 @@ describe("createMuxAsset", () => {
         const [postUrl, postInit] = fetchSpy.mock.calls[0];
         expect(postUrl).toBe("https://api.mux.com/video/v1/assets");
         expect((postInit as RequestInit).method).toBe("POST");
+    });
+
+    it("polls until the asset is ready and only then returns", async () => {
+        const clock = fakeClock();
+        fetchSpy
+            .mockResolvedValueOnce(createResponse(true, assetWithStatus("preparing")))
+            .mockResolvedValueOnce(createResponse(true, assetWithStatus("preparing")))
+            .mockResolvedValueOnce(createResponse(true, assetWithStatus("ready")));
+
+        const result = await createMuxAsset("https://example.com/video.mp4", { ...FAST_POLL, ...clock });
+
+        expect(result).toEqual({ playbackId: "playback-abc", assetId: "asset-123" });
+        expect(fetchSpy).toHaveBeenCalledTimes(3);
+        expect(clock.sleep).toHaveBeenCalledTimes(1);
+        expect(clock.sleep).toHaveBeenCalledWith(1_000);
+        const [getUrl, getInit] = fetchSpy.mock.calls[1];
+        expect(getUrl).toBe("https://api.mux.com/video/v1/assets/asset-123");
+        expect(((getInit as RequestInit).method ?? "GET")).toBe("GET");
+    });
+
+    it("throws when the asset errors instead of returning its playback ID", async () => {
+        const clock = fakeClock();
+        fetchSpy
+            .mockResolvedValueOnce(createResponse(true, assetWithStatus("preparing")))
+            .mockResolvedValueOnce(createResponse(true, assetWithStatus("errored", {
+                errors: { type: "processing_error", messages: ["could not build first segment"] },
+            })));
+
+        const err = await createMuxAsset("https://example.com/video.mp4", { ...FAST_POLL, ...clock })
+            .catch((e: unknown) => e as Error);
+        expect(err).toBeInstanceOf(Error);
+        expect((err as Error).message).toMatch(/errored/);
+        expect((err as Error).message).toMatch(/could not build first segment/);
+    });
+
+    it("throws after the readiness timeout while still preparing", async () => {
+        const clock = fakeClock();
+        fetchSpy
+            .mockResolvedValueOnce(createResponse(true, assetWithStatus("preparing")))
+            .mockResolvedValue(createResponse(true, assetWithStatus("preparing")));
+
+        await expect(createMuxAsset("https://example.com/video.mp4", {
+            pollIntervalMs: 1_000, readyTimeoutMs: 2_500, ...clock,
+        })).rejects.toThrow(/not ready within|did not become ready/);
+        // Bounded: POST plus a small number of status checks, never an unbounded loop.
+        expect(fetchSpy.mock.calls.length).toBeGreaterThan(1);
+        expect(fetchSpy.mock.calls.length).toBeLessThanOrEqual(4);
+    });
+
+    it("retries a transient status check failure until ready", async () => {
+        const clock = fakeClock();
+        fetchSpy
+            .mockResolvedValueOnce(createResponse(true, assetWithStatus("preparing")))
+            .mockResolvedValueOnce(createResponse(false, "temporary failure", 500))
+            .mockResolvedValueOnce(createResponse(true, assetWithStatus("ready")));
+
+        const result = await createMuxAsset("https://example.com/video.mp4", { ...FAST_POLL, ...clock });
+
+        expect(result).toEqual({ playbackId: "playback-abc", assetId: "asset-123" });
+        expect(fetchSpy).toHaveBeenCalledTimes(3);
+    });
+
+    it("throws immediately on a non-retryable status check failure", async () => {
+        const clock = fakeClock();
+        fetchSpy
+            .mockResolvedValueOnce(createResponse(true, assetWithStatus("preparing")))
+            .mockResolvedValueOnce(createResponse(false, "unauthorized", 401));
+
+        await expect(createMuxAsset("https://example.com/video.mp4", { ...FAST_POLL, ...clock }))
+            .rejects.toThrow("Mux asset status check failed (HTTP 401): unauthorized");
+        expect(fetchSpy).toHaveBeenCalledTimes(2);
+        expect(clock.sleep).not.toHaveBeenCalled();
     });
 });
 
