@@ -701,6 +701,48 @@ describe("pollDecisions - subjectInfo warnings", () => {
     });
 });
 
+describe("pollDecisions - a decision number that a person entered", () => {
+    it("links the known document of the session that prints the number, with no resolver call", async () => {
+        const D1 = makeDecision({ ada: "ADA-N", subject: "Τίτλος που δεν μοιάζει με το θέμα" });
+        mockSearchAll.mockReturnValue(asyncIter([D1]));
+
+        const result = await pollDecisions(
+            makeRequest({
+                subjects: [{ subjectId: "subA", name: "Έγκριση προϋπολογισμού", agendaItemIndex: 1, enteredDecisionNumber: "241" }],
+                knownDecisions: [{ ada: "ADA-N", meetingDate: "2025-01-10", readStatus: "ok", decisionNumber: "241/2025" }],
+            }),
+            noopProgress,
+        );
+
+        expect(mockReadDecision).not.toHaveBeenCalled();
+        expect(mockAiChat).not.toHaveBeenCalled();
+        expect(result.matches).toHaveLength(1);
+        expect(result.matches[0]).toMatchObject({ subjectId: "subA", ada: "ADA-N", matchConfidence: 1 });
+        expect(result.unmatchedSubjects).toEqual([]);
+    });
+
+    it("links a newly read document by the number, and leaves the other subject to the resolver", async () => {
+        const D1 = makeDecision({ ada: "ADA-N", subject: "Τίτλος που δεν μοιάζει με το θέμα" });
+        mockSearchAll.mockReturnValue(asyncIter([D1]));
+        mockReadDecision.mockResolvedValueOnce({ result: { meetingDate: "2025-01-10", decisionNumber: "241/2025", body: null, notADecision: false } } as Awaited<ReturnType<typeof readDecisionDocument>>);
+
+        const result = await pollDecisions(
+            makeRequest({
+                subjects: [
+                    { subjectId: "subA", name: "Έγκριση προϋπολογισμού", agendaItemIndex: 1, enteredDecisionNumber: "241" },
+                    { subjectId: "subB", name: "Άλλο θέμα", agendaItemIndex: 2 },
+                ],
+            }),
+            noopProgress,
+        );
+
+        expect(result.matches.map(m => [m.subjectId, m.ada])).toEqual([["subA", "ADA-N"]]);
+        // The paired document left the pool, so the resolver has nothing to offer the other subject.
+        expect(mockAiChat).not.toHaveBeenCalled();
+        expect(result.unmatchedSubjects.map(u => u.subjectId)).toEqual(["subB"]);
+    });
+});
+
 describe("pollDecisions - knownDecisions handshake", () => {
     it("echoes a known decision without re-reading it", async () => {
         const D1 = makeDecision({ ada: "ADA-K", subject: "Έγκριση προϋπολογισμού 2025" });
