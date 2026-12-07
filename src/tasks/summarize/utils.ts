@@ -4,7 +4,7 @@
  */
 
 import { DiscussionStatus, DiscussionRange } from "../../types.js";
-import { CompressedTranscript, SubjectInProgress } from "./types.js";
+import { CompressedTranscript, SubjectInProgress, UtteranceStatus } from "./types.js";
 
 /**
  * Word count target for summaries (configurable constant)
@@ -126,3 +126,25 @@ export function subjectsOmittedFromBatch(
 // convertRangesToUtteranceStatuses function has been DELETED
 // Utterance statuses are now generated directly by the LLM in batch processing
 // No conversion from ranges is needed anymore
+
+/**
+ * The subjects and utterance tags with no new OUT_OF_AGENDA subject: the guard
+ * for a request whose out-of-agenda list is complete (`outOfAgendaComplete`,
+ * opencouncil issue 1029), in case the model creates one anyway. An utterance
+ * tagged to a dropped subject becomes OTHER, as the prompt asks for a
+ * discussion that matches no known item.
+ */
+export function withoutNewOutOfAgendaSubjects(
+    subjects: SubjectInProgress[],
+    statuses: UtteranceStatus[],
+    knownSubjectIds: ReadonlySet<string>,
+): { subjects: SubjectInProgress[]; statuses: UtteranceStatus[]; dropped: SubjectInProgress[] } {
+    const dropped = subjects.filter(s => s.agendaItemIndex === "OUT_OF_AGENDA" && !knownSubjectIds.has(s.id));
+    if (dropped.length === 0) return { subjects, statuses, dropped };
+    const droppedIds = new Set(dropped.map(s => s.id));
+    return {
+        subjects: subjects.filter(s => !droppedIds.has(s.id)),
+        statuses: statuses.map(u => (u.subjectId && droppedIds.has(u.subjectId) ? { ...u, status: DiscussionStatus.OTHER, subjectId: null } : u)),
+        dropped,
+    };
+}

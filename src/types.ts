@@ -557,6 +557,14 @@ export interface SummarizeRequest extends RequestOnTranscript {
      *  (issue 366); older apps send none, and the compressor hashes one instead. */
     existingSubjects: Array<Omit<Subject, 'id'> & { id?: string }>;
     additionalInstructions?: string;
+    /**
+     * The OUT_OF_AGENDA subjects in `existingSubjects` are the complete list: the
+     * council's office entered them, or marked that the meeting has none
+     * (opencouncil issue 1029). Summarize assigns the discussion to them and
+     * creates no new OUT_OF_AGENDA subject. It can still create BEFORE_AGENDA
+     * subjects. Absent: the list is open, as before.
+     */
+    outOfAgendaComplete?: boolean;
 }
 
 export interface SummarizeResult {
@@ -852,6 +860,11 @@ export interface PollDecisionsRequest extends TaskRequest {
         name: string;
         agendaItemIndex: number | null;
         nonAgendaReason?: string | null;
+        /**
+         * The decision number a person entered for a subject that has no document
+         * yet. A document of the session that prints this number is the subject's.
+         */
+        enteredDecisionNumber?: string;
         existingDecision?: {
             /** Absent for a decision that is not on Diavgeia (an uploaded or external PDF). */
             ada?: string;
@@ -872,7 +885,7 @@ export interface PollDecisionsRequest extends TaskRequest {
      * to read again. A candidate marked `own` that the window does not return is
      * fetched by its ΑΔΑ, so the resolver sees it again.
      */
-    knownDecisions?: Array<{ ada: string; meetingDate: string | null; readStatus: string; own?: boolean }>;
+    knownDecisions?: Array<{ ada: string; meetingDate: string | null; readStatus: string; own?: boolean; /** The decision number an earlier read took off the document. */ decisionNumber?: string }>;
     /**
      * ΑΔΑ values a person typed for this meeting. Each is fetched on its own,
      * outside the organization, unit and date scope, and a published one joins

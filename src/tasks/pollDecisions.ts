@@ -12,6 +12,7 @@ import { detectProtocolPattern, findGaps, reconstructProtocolNumber } from './ut
 import { createScopedLogger } from './utils/scopedLogger.js';
 import { readDecisionDocument } from './utils/readDecisionDocument.js';
 import { partitionReadDecisions, type ReadDecision } from './utils/decisionPartition.js';
+import { pairByEnteredNumber } from './utils/pairByEnteredNumber.js';
 import { normalizeAda } from './utils/ada.js';
 
 const client = new Diavgeia();
@@ -601,7 +602,7 @@ export async function gatherMeetingCandidates(
                 reads[i] = {
                     decision: d,
                     reading: k.meetingDate
-                        ? { meetingDate: k.meetingDate, decisionNumber: null, body: null, notADecision: false }
+                        ? { meetingDate: k.meetingDate, decisionNumber: k.decisionNumber ?? null, body: null, notADecision: false }
                         : null,
                     readStatus: k.readStatus,
                     fromKnown: true,
@@ -656,9 +657,28 @@ export const pollDecisions: Task<PollDecisionsRequest, PollDecisionsResult> = as
     const unmatchedSubjects: PollDecisionsResult['unmatchedSubjects'] = [];
     const ambiguousSubjects: PollDecisionsResult['ambiguousSubjects'] = [];
 
+    // A decision number that a person entered settles its pair before any
+    // matching: both sides leave the resolver's pool.
+    const numberPairs = pairByEnteredNumber(request.subjects, partition.inMeeting);
+    const pairedSubjectIds = new Set(numberPairs.map(p => p.subject.subjectId));
+    const pairedAdas = new Set(numberPairs.map(p => p.read.decision.ada));
+    for (const { subject, read } of numberPairs) {
+        matches.push({
+            subjectId: subject.subjectId,
+            ada: read.decision.ada,
+            decisionTitle: read.decision.subject ?? '',
+            pdfUrl: decisionPdfUrl(read.decision),
+            protocolNumber: read.decision.protocolNumber ?? '',
+            publishDate: msToISODate(read.decision.publishTimestamp),
+            matchConfidence: 1,
+            reasoning: `The document prints the decision number that was entered for the subject (${subject.enteredDecisionNumber}).`,
+        });
+        log(`  Number pair: "${subject.name}" \u2192 ADA:${read.decision.ada} (${subject.enteredDecisionNumber})`);
+    }
+
     const resolveOutcome = await resolveMeetingDecisions({
-        subjects: request.subjects,
-        inMeeting: partition.inMeeting.map(r => r.decision),
+        subjects: request.subjects.filter(s => !pairedSubjectIds.has(s.subjectId)),
+        inMeeting: partition.inMeeting.filter(r => !pairedAdas.has(r.decision.ada)).map(r => r.decision),
         fallback: partition.fallback.map(r => r.decision),
         diavgeiaUid: request.diavgeiaUid,
         log,
@@ -849,7 +869,9 @@ export const pollDecisions: Task<PollDecisionsRequest, PollDecisionsResult> = as
         if (subject.existingDecision && !match) {
             journey += ` → linked(existing)`;
         } else if (match) {
-            journey += ` → resolved(${match.matchConfidence.toFixed(2)}) → ADA:${match.ada}`;
+            journey += pairedSubjectIds.has(subject.subjectId)
+                ? ` → paired by number(${subject.enteredDecisionNumber}) → ADA:${match.ada}`
+                : ` → resolved(${match.matchConfidence.toFixed(2)}) → ADA:${match.ada}`;
         } else {
             journey += ` → unmatched`;
         }
