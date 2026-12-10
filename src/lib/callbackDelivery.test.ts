@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { deliverTerminalCallback, RETRY_DELAYS_MS } from './callbackDelivery.js';
+import { deliverTerminalCallback, postCallback, RETRY_DELAYS_MS } from './callbackDelivery.js';
 import { saveFailedCallback, listFailedCallbacks } from './failedCallbackStore.js';
 
 const url = 'https://opencouncil.gr/api/cities/chania/meetings/aug24_2026/taskStatuses/t1?token=abc';
@@ -10,6 +10,18 @@ const payload = { status: 'success', result: { ok: true } };
 
 /** Records the delay it was called with instead of actually waiting, so tests run instantly. */
 const spySleep = () => vi.fn(async (_ms: number) => { });
+
+describe('postCallback', () => {
+    afterEach(() => {
+        vi.unstubAllGlobals();
+    });
+
+    it('gives the reason of a network failure, which fetch keeps in the cause', async () => {
+        vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('fetch failed', { cause: new Error('connect ECONNREFUSED 127.0.0.1:443') })));
+
+        await expect(postCallback(url, payload)).resolves.toEqual({ ok: false, error: 'fetch failed (connect ECONNREFUSED 127.0.0.1:443)' });
+    });
+});
 
 describe('deliverTerminalCallback', () => {
     // The implementation logs on every retry/failure path; these are expected
@@ -201,8 +213,7 @@ describe('deliverTerminalCallback — when the payload cannot be persisted', () 
 
     it('includes the callback URL, token and all, so the payload can be posted back', async () => {
         // Without the token the dump is only half a recovery: the result with nowhere to
-        // send it. TaskManager already logs this same URL once per attempt, so keeping it
-        // here exposes nothing a log reaching this point does not already carry.
+        // send it. This rare line is the only one that carries the token.
         const post = vi.fn(async () => ({ ok: false, status: 401 }));
 
         await deliverTerminalCallback(secretUrl, payload, 'summarize', { post, sleep: spySleep(), save: failingSave() });

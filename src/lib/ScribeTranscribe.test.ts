@@ -1,7 +1,14 @@
 import { describe, it, expect, vi } from "vitest";
-import { scribeWordsToUtterances, scribeResponseToTranscript, type ScribeWord, type ScribeResponse } from "./ScribeTranscribe.js";
+import { scribeWordsToUtterances, scribeResponseToTranscript, ScribeTranscriber, type ScribeWord, type ScribeResponse } from "./ScribeTranscribe.js";
+import { getRunState, runWithRunState } from "./telemetry/context.js";
 import { applyDiarization } from "../tasks/applyDiarization.js";
-import type { DiarizationSpeaker } from "../types.js";
+import type { DiarizationSpeaker, Transcript } from "../types.js";
+
+// The module reads its limit when it loads; a value in the shell or in .env must not change the queue test.
+const SCRIBE_LIMIT = vi.hoisted(() => {
+    process.env.SCRIBE_MAX_CONCURRENT_TRANSCRIPTIONS = "2";
+    return 2;
+});
 
 // Builds a Scribe word stream from [text, start, end] tuples, with spacing entries between words
 function scribeWords(words: [string, number, number][]): ScribeWord[] {
@@ -261,5 +268,39 @@ describe("pyannote merge over Scribe word timestamps", () => {
         expect(merged.transcription.utterances[1]).toMatchObject({ text: "Ευχαριστώ.", speaker: 2 });
 
         vi.restoreAllMocks();
+    });
+});
+
+describe("ScribeTranscriber queue", () => {
+    it("starts a queued request in its caller's context, not in that of the request that freed the slot", async () => {
+        vi.spyOn(console, "log").mockImplementation(() => { });
+        const transcriber = new ScribeTranscriber();
+        const started: string[] = [];
+        const releases: Array<() => void> = [];
+        vi.spyOn(transcriber as unknown as { transcribeSegment: (audioUrl: string) => Promise<Transcript> }, "transcribeSegment")
+            .mockImplementation(async (audioUrl: string) => {
+                started.push(`${audioUrl} in ${getRunState()?.run.taskId}`);
+                await new Promise<void>(resolve => releases.push(resolve));
+                return { metadata: { audio_duration: 0 }, transcription: { languages: [], full_transcript: "", utterances: [] } } as unknown as Transcript;
+            });
+        const inTask = (taskId: string, count: number) => runWithRunState(
+            { run: { traceId: taskId.repeat(32), taskType: "transcribe", taskVersion: 1, taskId, env: "development", startedAt: "" }, phases: [], calls: [] },
+            () => Promise.all(Array.from({ length: count }, (_, i) => transcriber.transcribe({ audioUrl: `${taskId}${i}`, label: `${taskId}${i}` }))),
+        );
+        const settle = () => new Promise(resolve => setTimeout(resolve, 10));
+
+        // Task A fills every slot; task B's one request waits in the queue.
+        const a = inTask("a", SCRIBE_LIMIT);
+        const b = inTask("b", 1);
+        await settle();
+        expect(started).toHaveLength(SCRIBE_LIMIT);
+
+        releases[0]();
+        await settle();
+        expect(started).toContain("b0 in b");
+
+        releases.slice(1).forEach(release => release());
+        await settle();
+        await Promise.all([a, b]);
     });
 });

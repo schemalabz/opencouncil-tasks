@@ -13,6 +13,7 @@ import { createScopedLogger } from './utils/scopedLogger.js';
 import { readDecisionDocument } from './utils/readDecisionDocument.js';
 import { partitionReadDecisions, type ReadDecision } from './utils/decisionPartition.js';
 import { normalizeAda } from './utils/ada.js';
+import { errorMessage } from '../lib/errorMessage.js';
 
 const client = new Diavgeia();
 
@@ -553,7 +554,7 @@ export async function gatherMeetingCandidates(
                 }
             } catch (e) {
                 const notFound = e instanceof DiavgeiaError && e.status === 404;
-                log(`  lookup ${ada}: ${notFound ? 'not found' : e instanceof Error ? e.message : e}`);
+                log(`  lookup ${ada}: ${notFound ? 'not found' : errorMessage(e)}`);
                 lookups.push({ ada, outcome: notFound ? 'not_found' : 'error', organizationId: null, organizationLabel: null });
             }
         }
@@ -575,7 +576,7 @@ export async function gatherMeetingCandidates(
                 decisions.push(d);
                 added++;
             } catch (e) {
-                log(`  candidate ${k.ada} of this meeting: ${e instanceof Error ? e.message : e}`);
+                log(`  candidate ${k.ada} of this meeting: ${errorMessage(e)}`);
             }
         }
         log(`Fetched ${added} of ${outsideWindow.length} candidate(s) of this meeting outside the window`);
@@ -617,7 +618,7 @@ export async function gatherMeetingCandidates(
                     fromKnown: false,
                 };
             } catch (e) {
-                log(`  read failed for ${d.ada}: ${e instanceof Error ? e.message : e}`);
+                log(`  read failed for ${d.ada}: ${errorMessage(e)}`);
                 reads[i] = { decision: d, reading: null, readStatus: 'unreadable', fromKnown: false };
             }
         }

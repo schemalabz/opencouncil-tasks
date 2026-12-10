@@ -1,7 +1,5 @@
 import Anthropic from '@anthropic-ai/sdk';
 import dotenv from 'dotenv';
-import path from 'path';
-import { promises as fs } from 'fs';
 import type { TaskTokenUsage } from '../types.js';
 import { randomUUID } from 'node:crypto';
 import { emitCall } from './telemetry/telemetry.js';
@@ -84,19 +82,22 @@ export function formatUsage(usage: Anthropic.Messages.Usage): string {
 
 export const HAIKU_MODEL = 'claude-haiku-4-5-20251001';
 
-const logFilePath = path.join(process.env.LOG_DIR || process.cwd(), 'ai.log');
-export async function logToFile(message: string, data?: any) {
-    const timestamp = new Date().toISOString();
-    let logEntry = `${timestamp} - ${message}`;
-    if (data) {
-        logEntry += `:\n${JSON.stringify(data, null, 2)}`;
+/**
+ * One diagnostic line with its data as compact JSON. It goes to the main log,
+ * which rotates; the full request and response of every call are in the run's archive.
+ */
+export function logDiagnostic(message: string, data?: unknown) {
+    if (data === undefined) {
+        console.log(`[ai] ${message}`);
+        return;
     }
-    logEntry += '\n---\n';
+    let json: string;
     try {
-        await fs.appendFile(logFilePath, logEntry);
-    } catch (err) {
-        console.error('Failed to write to log file:', err);
+        json = JSON.stringify(data);
+    } catch (error) {
+        json = `(not serialisable: ${error instanceof Error ? error.message : String(error)})`;
     }
+    console.log(`[ai] ${message}: ${json}`);
 }
 
 type AiChatOptions = {
@@ -742,10 +743,8 @@ export async function aiChat<T>({ model, systemPrompt, userPrompt, prefillSystem
                 responseJson = JSON.parse(responseContent) as T;
             } catch (e) {
                 console.error(`Error parsing Claude response (length: ${responseContent.length} chars)`);
-                console.error(`First 200 chars: ${responseContent.slice(0, 200)}`);
-                console.error(`Last 200 chars: ${responseContent.slice(-200)}`);
-                await logToFile(`JSON Parse Error - Full response (${responseContent.length} chars)`, {
-                    error: e,
+                logDiagnostic(`JSON Parse Error - Full response (${responseContent.length} chars)`, {
+                    error: String(e),
                     responseStart: responseContent.slice(0, 500),
                     responseEnd: responseContent.slice(-500),
                     stopReason: response.stop_reason,
@@ -789,12 +788,8 @@ export async function aiChat<T>({ model, systemPrompt, userPrompt, prefillSystem
                 console.error(`  cause.cause: ${cause.cause}`);
             }
         }
-        await logToFile("Error in aiChat", {
-            message: e instanceof Error ? e.message : String(e),
-            name: e instanceof Error ? e.name : undefined,
-            cause: e instanceof Error ? (e as any).cause : undefined,
-            stack: e instanceof Error ? e.stack : undefined,
-        });
+        // The lines above give the message and the causes; this adds the stack.
+        if (e instanceof Error) logDiagnostic("Error in aiChat", { name: e.name, stack: e.stack });
         throw formatApiError(err);
     }
 }

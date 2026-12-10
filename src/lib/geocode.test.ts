@@ -1,26 +1,30 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import axios from "axios";
-
-vi.mock("axios");
-
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { format } from "node:util";
 import { geocodeInRegion, geocodeLocation } from "./geocode.js";
 
-const mockedGet = vi.mocked(axios.get);
+const mockedFetch = vi.fn<typeof fetch>();
+
+function jsonResponse(data: unknown, status = 200) {
+    return new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
+}
 
 /** Google's shape for a resolved address. `types` drives the country guard. */
 function okResponse(types: string[] = ["route"], lat = 37.9838, lng = 23.7275) {
-    return {
-        data: {
-            status: "OK",
-            results: [{ types, geometry: { location: { lat, lng } } }],
-        },
-    };
+    return jsonResponse({
+        status: "OK",
+        results: [{ types, geometry: { location: { lat, lng } } }],
+    });
 }
 
-/** The params object handed to the Google Geocoding API on the last call. */
+/** The console.error lines as they are printed. */
+function errorLog() {
+    return vi.mocked(console.error).mock.calls.map(args => format(...args)).join("\n");
+}
+
+/** The query parameters handed to the Google Geocoding API on the last call. */
 function lastParams() {
-    expect(mockedGet).toHaveBeenCalledOnce();
-    return mockedGet.mock.calls.at(-1)?.[1]?.params as Record<string, string>;
+    expect(mockedFetch).toHaveBeenCalledOnce();
+    return Object.fromEntries(new URL(String(mockedFetch.mock.calls.at(-1)?.[0])).searchParams);
 }
 
 describe("geocodeLocation", () => {
@@ -28,12 +32,17 @@ describe("geocodeLocation", () => {
         // resetAllMocks, not clearAllMocks: the latter keeps implementations, so
         // a test added below would inherit the previous one's mocked outcome.
         vi.resetAllMocks();
+        vi.stubGlobal("fetch", mockedFetch);
         vi.spyOn(console, "warn").mockImplementation(() => { });
         vi.spyOn(console, "error").mockImplementation(() => { });
     });
 
+    afterEach(() => {
+        vi.unstubAllEnvs();
+    });
+
     it("restricts results with a components filter instead of appending the country to the address", async () => {
-        mockedGet.mockResolvedValue(okResponse());
+        mockedFetch.mockResolvedValue(okResponse());
 
         await geocodeLocation("Rue de la République, Lyon", "FR");
 
@@ -44,7 +53,7 @@ describe("geocodeLocation", () => {
     });
 
     it("defaults to Greece when no country is given", async () => {
-        mockedGet.mockResolvedValue(okResponse());
+        mockedFetch.mockResolvedValue(okResponse());
 
         await geocodeLocation("Πλατεία Συντάγματος, Αθήνα");
 
@@ -52,7 +61,7 @@ describe("geocodeLocation", () => {
     });
 
     it("returns the coordinates of the first result", async () => {
-        mockedGet.mockResolvedValue(okResponse());
+        mockedFetch.mockResolvedValue(okResponse());
 
         await expect(geocodeLocation("Πλατεία Συντάγματος, Αθήνα")).resolves.toEqual({
             lat: 37.9838,
@@ -63,13 +72,13 @@ describe("geocodeLocation", () => {
     it("discards a country-level result — the address is not in that country", async () => {
         // What Google actually returns for an out-of-country address under a
         // components filter: OK, with the country itself at its centroid.
-        mockedGet.mockResolvedValue(okResponse(["country", "political"], 39.074, 21.824));
+        mockedFetch.mockResolvedValue(okResponse(["country", "political"], 39.074, 21.824));
 
         await expect(geocodeLocation("Rue de la République, Lyon", "GR")).resolves.toBeNull();
     });
 
     it("keeps a locality-level result — villages legitimately resolve to one", async () => {
-        mockedGet.mockResolvedValue(okResponse(["locality", "political"]));
+        mockedFetch.mockResolvedValue(okResponse(["locality", "political"]));
 
         await expect(geocodeLocation("Ζεμενό, Κόρινθος", "GR")).resolves.toEqual({
             lat: 37.9838,
@@ -78,31 +87,49 @@ describe("geocodeLocation", () => {
     });
 
     it("returns null on ZERO_RESULTS", async () => {
-        mockedGet.mockResolvedValue({ data: { status: "ZERO_RESULTS", results: [] } });
+        mockedFetch.mockResolvedValue(jsonResponse({ status: "ZERO_RESULTS", results: [] }));
 
         await expect(geocodeLocation("Knez Mihailova, Beograd", "RS")).resolves.toBeNull();
         expect(lastParams().components).toBe("country:RS");
     });
 
-    it("returns null when the request throws", async () => {
-        mockedGet.mockRejectedValue(new Error("network down"));
+    it("returns null when the request throws, and logs the reason without the request", async () => {
+        vi.stubEnv("GOOGLE_API_KEY", "AIzaSECRETKEY");
+        // What fetch throws for a refused connection: the reason is only in the cause.
+        mockedFetch.mockRejectedValue(new TypeError("fetch failed", { cause: new Error("connect ECONNREFUSED 127.0.0.1:443") }));
 
         await expect(geocodeLocation("anywhere")).resolves.toBeNull();
+        expect(errorLog()).toBe("Error geocoding location: fetch failed (connect ECONNREFUSED 127.0.0.1:443)");
+    });
+
+    it("returns null on an HTTP error, and keeps the API key out of the log", async () => {
+        vi.stubEnv("GOOGLE_API_KEY", "AIzaSECRETKEY");
+        mockedFetch.mockResolvedValue(jsonResponse({ error_message: "denied" }, 403));
+
+        await expect(geocodeLocation("anywhere")).resolves.toBeNull();
+        expect(lastParams().key).toBe("AIzaSECRETKEY");
+        expect(errorLog()).toBe("Geocoding answered HTTP 403");
     });
 });
 
 describe("geocodeInRegion", () => {
     beforeEach(() => {
         vi.resetAllMocks();
+        vi.stubGlobal("fetch", mockedFetch);
         vi.spyOn(console, "warn").mockImplementation(() => { });
         vi.spyOn(console, "error").mockImplementation(() => { });
     });
 
+    /** The address of each call to the Google Geocoding API. */
+    function askedAddresses() {
+        return mockedFetch.mock.calls.map(call => new URL(String(call[0])).searchParams.get("address"));
+    }
+
     /** Answers each address with its own point. An address that is not in the table has no result. */
     function answer(points: Record<string, [number, number]>) {
-        mockedGet.mockImplementation(async (_url, config) => {
-            const point = points[(config?.params as { address: string }).address];
-            return point ? okResponse(["route"], point[0], point[1]) : { data: { status: "ZERO_RESULTS", results: [] } };
+        mockedFetch.mockImplementation(async (url) => {
+            const point = points[new URL(String(url)).searchParams.get("address") ?? ""];
+            return point ? okResponse(["route"], point[0], point[1]) : jsonResponse({ status: "ZERO_RESULTS", results: [] });
         });
     }
 
@@ -124,7 +151,7 @@ describe("geocodeInRegion", () => {
         await geocodeInRegion("Α", "Κρήτη", "GR");
         await geocodeInRegion("Β", "Κρήτη", "GR");
 
-        expect(mockedGet.mock.calls.filter(call => (call[1]?.params as { address: string }).address === "Κρήτη")).toHaveLength(1);
+        expect(askedAddresses().filter(address => address === "Κρήτη")).toHaveLength(1);
     });
 
     it("keeps the place when the geocoder has no answer for the region alone, and asks again next time", async () => {
@@ -133,13 +160,13 @@ describe("geocodeInRegion", () => {
         await expect(geocodeInRegion("Α", "Πελοπόννησος", "GR")).resolves.toEqual({ lat: 37.5, lng: 22.3 });
         await geocodeInRegion("Α", "Πελοπόννησος", "GR");
 
-        expect(mockedGet.mock.calls.filter(call => (call[1]?.params as { address: string }).address === "Πελοπόννησος")).toHaveLength(2);
+        expect(askedAddresses().filter(address => address === "Πελοπόννησος")).toHaveLength(2);
     });
 
     it("asks nothing about the region when the place has no result", async () => {
         answer({});
 
         await expect(geocodeInRegion("Α", "Δυτική Ελλάδα", "GR")).resolves.toBeNull();
-        expect(mockedGet).toHaveBeenCalledOnce();
+        expect(mockedFetch).toHaveBeenCalledOnce();
     });
 });

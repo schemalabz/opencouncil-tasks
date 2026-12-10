@@ -17,7 +17,7 @@ import { getMediaDurationSeconds, probeVideoTiming } from "./utils/mediaOperatio
 import { isSpacesUrl } from "./utils/spacesUrl.js";
 import {
     MEDIA_INFO_TEMPLATE, parseMediaInfo, isDirectFile, toSourceInfo, cacheKeyFor,
-    classifyMediaError, isPermanentMediaError, mediaErrorMessage, MediaDownloadError, MediaHttpError, type MediaInfo,
+    classifyMediaError, isPermanentMediaError, mediaErrorMessage, MediaDownloadError, MediaHttpError, type MediaInfo, loggableUrl, ytDlpFailure,
 } from "./utils/mediaSource.js";
 import { fetchMedia, mediaProxy } from "./utils/mediaFetch.js";
 import type { InspectMediaResponse, MediaSourceInfo } from "../types.js";
@@ -50,7 +50,7 @@ const downloadVideoOnce = async (source: MediaSource, onProgress: ProgressFn): P
         throw new Error(`The media source is not resolved yet: ${source.lastLookupError ?? 'no lookup has succeeded'}`);
     }
     const usesYtDlp = source.kind() === 'yt-dlp';
-    console.log(`Processing ${source.describe()}: ${source.url}`);
+    console.log(`Processing ${source.describe()}: ${loggableUrl(source.url)}`);
 
     const videoOutputPath = path.join(outputDir, `${videoId}.mp4`);
     let finalVideoPath = videoOutputPath;
@@ -173,6 +173,7 @@ export async function downloadUntilComplete(
     onProgress: ProgressFn,
 ): Promise<RawVideo> {
     const start = deps.now();
+    const shownUrl = loggableUrl(url);
     const deadline = start + config.maxWaitMs;
     const elapsedMin = () => ((deps.now() - start) / 60_000).toFixed(1);
     let attempt = 0;
@@ -189,7 +190,7 @@ export async function downloadUntilComplete(
     const noteLiveStatus = (info: VideoInfo) => {
         if (info.durationSec !== undefined) lastKnownDurationSec = info.durationSec;
         if (info.liveStatus && info.liveStatus !== lastLiveStatus) {
-            console.log(`[download-complete] ${url}: live_status=${info.liveStatus}` +
+            console.log(`[download-complete] ${shownUrl}: live_status=${info.liveStatus}` +
                 (lastLiveStatus ? ` (was ${lastLiveStatus}, transitioned by ${elapsedMin()}min)` : ''));
             lastLiveStatus = info.liveStatus;
         }
@@ -197,7 +198,7 @@ export async function downloadUntilComplete(
 
     // A per-attempt timeline in the task-server log (journal) is the main forensic trail:
     // it shows the convergence (D vs M) and timing even when no one is watching live.
-    console.log(`[download-complete] ${url}: waiting up to ${Math.round(config.maxWaitMs / 60_000)}min for a complete recording ` +
+    console.log(`[download-complete] ${shownUrl}: waiting up to ${Math.round(config.maxWaitMs / 60_000)}min for a complete recording ` +
         `(poll ${Math.round(config.pollIntervalMs / 1000)}s, ratio ${config.completenessRatio}, floor ${config.minShortfallSeconds}s)`);
 
     while (true) {
@@ -208,7 +209,7 @@ export async function downloadUntilComplete(
             // The lookup is where an unsupported page, an embed-only or DRM video shows up;
             // the download would only fail the same way, after the whole wait.
             if (isPermanentMediaError(err)) throw err;
-            console.warn(`[download-complete] ${url}: could not fetch video info (${(err as Error).message})` +
+            console.warn(`[download-complete] ${shownUrl}: could not fetch video info (${(err as Error).message})` +
                 (lastKnownDurationSec === undefined ? ' — completeness check skipped this attempt' : ` — using last known duration ${Math.round(lastKnownDurationSec)}s`));
             return {};
         });
@@ -233,10 +234,10 @@ export async function downloadUntilComplete(
                     // the sampler was alive. Doubles as a byte curve (yt-dlp's own progress
                     // totals are garbage for a still-processing VOD's fragmented download).
                     if (lastLiveStatus === statusBefore) {
-                        console.log(`[download-complete] ${url}: still ${lastLiveStatus ?? 'downloading'} at ${elapsedMin()}min — ${formatBytes(bytes)} downloaded`);
+                        console.log(`[download-complete] ${shownUrl}: still ${lastLiveStatus ?? 'downloading'} at ${elapsedMin()}min — ${formatBytes(bytes)} downloaded`);
                     }
                 } catch (err) {
-                    console.warn(`[download-complete] ${url}: live_status check failed at ${elapsedMin()}min (${(err as Error).message}) — ${formatBytes(bytes)} downloaded`);
+                    console.warn(`[download-complete] ${shownUrl}: live_status check failed at ${elapsedMin()}min (${(err as Error).message}) — ${formatBytes(bytes)} downloaded`);
                 }
             })().finally(() => { sampleInFlight = false; });
         }, config.pollIntervalMs);
@@ -247,12 +248,12 @@ export async function downloadUntilComplete(
             if (expected === undefined) {
                 // Nothing to verify against — don't probe at all: a valid recording whose
                 // container reports no duration must not fail the task (pre-retry behavior).
-                console.log(`[download-complete] ${url}: accepted on attempt ${attempt} after ${elapsedMin()}min (no reported duration to verify against)`);
+                console.log(`[download-complete] ${shownUrl}: accepted on attempt ${attempt} after ${elapsedMin()}min (no reported duration to verify against)`);
                 return result;
             }
             const actual = await deps.probeDurationSeconds(result.combined);
             if (isComplete(actual, expected, config)) {
-                console.log(`[download-complete] ${url}: complete on attempt ${attempt} after ${elapsedMin()}min ` +
+                console.log(`[download-complete] ${shownUrl}: complete on attempt ${attempt} after ${elapsedMin()}min ` +
                     `(got ${Math.round(actual)}s of ~${Math.round(expected)}s)`);
                 return result;
             }
@@ -269,7 +270,7 @@ export async function downloadUntilComplete(
             clearInterval(sampler);
         }
 
-        console.warn(`[download-complete] ${url}: attempt ${attempt} at ${elapsedMin()}min — ${lastReason}`);
+        console.warn(`[download-complete] ${shownUrl}: attempt ${attempt} at ${elapsedMin()}min — ${lastReason}`);
         // Drop any partial so the next attempt re-downloads instead of reusing it.
         await deps.dropCachedMedia(url);
 
@@ -288,12 +289,13 @@ export async function downloadUntilComplete(
 }
 
 const execFileAsync = promisify(cp.execFile);
+const LOOKUP_TIMEOUT_MS = 60_000;
 
 /**
  * Asks yt-dlp what a URL is: the extractor that handles it, the video id, duration, live
  * status and the rest of MEDIA_INFO_TEMPLATE. yt-dlp's generic extractor also covers a
  * plain media file (`direct`) and a page embedding any player it knows. Throws yt-dlp's
- * error otherwise; `classifyMediaError` tells a permanent one from a passing one.
+ * `ERROR:` lines otherwise; `classifyMediaError` tells a permanent one from a passing one.
  */
 async function lookupMedia(url: string): Promise<MediaInfo> {
     // --no-playlist: a watch URL carrying &list= would otherwise print one line per playlist
@@ -312,14 +314,10 @@ async function lookupMedia(url: string): Promise<MediaInfo> {
     // Without a timeout a hung fetch (proxy blackhole) would stall the attempt loop forever
     // and wedge the sampler's in-flight guard.
     try {
-        const { stdout } = await withYtDlpBinary(() => execFileAsync(ytdlpBinary(), args, { timeout: 60_000 }));
+        const { stdout } = await withYtDlpBinary(() => execFileAsync(ytdlpBinary(), args, { timeout: LOOKUP_TIMEOUT_MS }));
         return parseMediaInfo(stdout);
     } catch (err) {
-        // execFile errors embed the full argv; the proxy value may carry credentials and the
-        // message gets logged by the callers, so redact it (mutate, don't wrap — the original
-        // error object stays intact for anything that inspects it).
-        if (proxy && err instanceof Error) err.message = err.message.split(proxy).join('<proxy>');
-        throw err;
+        throw ytDlpFailure(err, { proxy, timeoutMs: LOOKUP_TIMEOUT_MS });
     }
 }
 
@@ -376,8 +374,9 @@ class MediaSource {
                 }
             }
             // The task's error goes back to the app: yt-dlp's own words and what to do
-            // instead, not the binary path and argv of the exec failure. Mutated, not
-            // wrapped, so the ERROR line that classifyMediaError reads stays in place.
+            // instead. The hint joins the last line: an ERROR line, or the line that holds
+            // the words of the class. mediaErrorMessage keeps both, so the hint stays in the
+            // message and classifyMediaError still reads the class.
             this.lastLookupError = mediaErrorMessage(err);
             if (err instanceof Error) err.message = this.lastLookupError + (hint ? ` (${hint})` : '');
             throw err;
@@ -973,8 +972,8 @@ const extractSoundFromMP4 = async (inputPath: string, outputPath: string): Promi
                 resolve();
             } else {
                 console.error(`FFmpeg process failed with code ${code}`);
-                console.error(`FFmpeg stdout: ${stdoutData}`);
-                console.error(`FFmpeg stderr: ${stderrData}`);
+                console.error(`FFmpeg stdout (last 500 chars): ${stdoutData.slice(-500)}`);
+                console.error(`FFmpeg stderr (last 2000 chars): ${stderrData.slice(-2000)}`);
                 reject(new Error(`FFmpeg process exited with code ${code}`));
             }
         });
@@ -1016,7 +1015,7 @@ async function mediaFileType(url: string): Promise<string | undefined> {
 }
 
 const downloadUrl = async (url: string, outputPath: string) => {
-    console.log(`Downloading from: ${url}`);
+    console.log(`Downloading from: ${loggableUrl(url)}`);
     // Only complete downloads become cache entries. A disconnected stream or a killed
     // process must never leave a nonempty final file that the next request reuses.
     const partialPath = `${outputPath}.${randomUUID()}.part`;
@@ -1033,7 +1032,7 @@ const downloadUrl = async (url: string, outputPath: string) => {
             fs.createWriteStream(partialPath),
         );
         const finalSize = fs.statSync(partialPath).size;
-        if (finalSize === 0) throw new Error(`Download failed: empty file. URL: ${url}`);
+        if (finalSize === 0) throw new Error(`Download failed: empty file. URL: ${loggableUrl(url)}`);
         fs.renameSync(partialPath, outputPath);
         console.log(`Downloaded video: ${formatBytes(finalSize)} -> ${path.basename(outputPath)}`);
     } finally {
@@ -1188,17 +1187,16 @@ async function downloadWithYtDlp(
         ytOptions.proxy = proxy;
     }
 
+    console.log(`Downloading via yt-dlp: ${loggableUrl(youtubeUrl)}`);
     try {
-        console.log(`Downloading via yt-dlp: ${youtubeUrl}`);
         await withYtDlpBinary(() => ytdlp.downloadAsync(youtubeUrl, ytOptions));
-
-        const expectedPath = path.join(outputDir, `${baseName}.mp4`);
-        if (!fs.existsSync(expectedPath)) {
-            throw new Error(`yt-dlp reported success but expected mp4 file not found: ${expectedPath}`);
-        }
-
-        return expectedPath;
     } catch (err) {
-        throw new Error(`yt-dlp download failed: ${(err as Error).message}`);
+        throw ytDlpFailure(err, { proxy });
     }
+
+    const expectedPath = path.join(outputDir, `${baseName}.mp4`);
+    if (!fs.existsSync(expectedPath)) {
+        throw new Error(`yt-dlp reported success but expected mp4 file not found: ${expectedPath}`);
+    }
+    return expectedPath;
 }

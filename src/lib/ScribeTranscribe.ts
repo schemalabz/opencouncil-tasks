@@ -1,8 +1,10 @@
+import { AsyncResource } from 'node:async_hooks';
 import dotenv from 'dotenv';
 import { abortableSleep, getTaskControl, throwIfCancelled } from './taskControl.js';
 import { fetch, Agent, FormData } from "undici";
 import { CityLanguage, Transcript, Utterance, Word } from "../types.js";
 import { cityLanguageForScribeCode, getLanguageConfig } from "./language.js";
+import { errorMessage } from "./errorMessage.js";
 
 dotenv.config();
 
@@ -216,9 +218,11 @@ type TranscribeRequest = {
     languageCode: string; // ISO-639-3 code sent to Scribe ("ell", "fra")
     resolve: (transcript: Transcript) => void;
     reject: (error: Error) => void;
+    /** The caller's async context: the queue may start the request from another task's. */
+    scope: AsyncResource;
 }
 
-class ScribeTranscriber {
+export class ScribeTranscriber {
     private queue: TranscribeRequest[] = [];
     private activeTranscriptions = 0;
     // When ElevenLabs reports account saturation (429), every request holds
@@ -233,6 +237,7 @@ class ScribeTranscriber {
                 languageCode: getLanguageConfig(request.language).scribeCode,
                 resolve,
                 reject,
+                scope: new AsyncResource('ScribeTranscribe'),
             });
             this.processQueue();
         });
@@ -245,14 +250,17 @@ class ScribeTranscriber {
 
         this.activeTranscriptions++;
         const request = this.queue.shift()!;
-        console.log(`[Scribe] ${request.label}: starting (${this.activeTranscriptions}/${SCRIBE_MAX_CONCURRENT_TRANSCRIPTIONS} slots active, ${this.queue.length} queued)`);
 
         try {
-            const transcript = await this.transcribeSegment(request.audioUrl, request.label, request.languageCode);
-            request.resolve(transcript);
-        } catch (error) {
-            console.log(`[Scribe] ${request.label}: FAILED: ${error}`);
-            request.reject(error as Error);
+            await request.scope.runInAsyncScope(async () => {
+                console.log(`[Scribe] ${request.label}: starting (${this.activeTranscriptions}/${SCRIBE_MAX_CONCURRENT_TRANSCRIPTIONS} slots active, ${this.queue.length} queued)`);
+                try {
+                    request.resolve(await this.transcribeSegment(request.audioUrl, request.label, request.languageCode));
+                } catch (error) {
+                    console.log(`[Scribe] ${request.label}: FAILED: ${errorMessage(error)}`);
+                    request.reject(error as Error);
+                }
+            });
         } finally {
             this.activeTranscriptions--;
             this.processQueue();
@@ -313,7 +321,7 @@ class ScribeTranscriber {
             }
 
             const delayMs = BASE_RETRY_DELAY_MS * Math.pow(2, failures - 1);
-            console.log(`[Scribe] ${label}: request failed (attempt ${failures}/${MAX_ATTEMPTS}), retrying in ${Math.round(delayMs / 1000)}s: ${result.error.message}`);
+            console.log(`[Scribe] ${label}: request failed (attempt ${failures}/${MAX_ATTEMPTS}), retrying in ${Math.round(delayMs / 1000)}s: ${errorMessage(result.error)}`);
             await sleep(delayMs);
             throwIfCancelled();
         }

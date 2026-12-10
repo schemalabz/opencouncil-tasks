@@ -7,7 +7,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { abortableSleep, batchFirstEnabled, getTaskControl, throwIfCancelled } from '../../lib/taskControl.js';
 import { AuthorityType, CityLanguage, DiscussionStatus, TopicLabelInfo } from "../../types.js";
 import { IdCompressor, formatTokenCount, generateSubjectUUID } from "../../utils.js";
-import { aiChat, addUsage, NO_USAGE, classifyTransientError, logToFile, type UsageStats } from "../../lib/ai.js";
+import { aiChat, addUsage, NO_USAGE, classifyTransientError, logDiagnostic, type UsageStats } from "../../lib/ai.js";
 import { getBatchProcessingSystemPrompt } from "./prompts.js";
 import {
     CompressedTranscript,
@@ -80,13 +80,13 @@ export async function processBatchesWithState(
         const batchInputChars = JSON.stringify(batches[i]).length;
         console.log(`   📐 Batch composition: ${batchSegments} segments, ${batchUtterances} utterances, ${(batchInputChars / 1000).toFixed(1)}K input chars`);
 
-        // Verbose input breakdown to ai.log
+        // Input breakdown, for capacity analysis
         const speakerCounts = new Map<string, number>();
         for (const seg of batches[i] as any[]) {
             const name = seg.speakerName || 'Unknown';
             speakerCounts.set(name, (speakerCounts.get(name) || 0) + (seg.utterances?.length || 0));
         }
-        await logToFile(`Batch ${i + 1}/${batches.length} input breakdown`, {
+        logDiagnostic(`Batch ${i + 1}/${batches.length} input breakdown`, {
             segments: batchSegments,
             utterances: batchUtterances,
             inputChars: batchInputChars,
@@ -159,7 +159,7 @@ export async function processBatchesWithState(
         const totalOutputChars = uttStatusChars + subjectsChars + segSummChars;
         console.log(`   📊 Output breakdown: utteranceStatuses ${(uttStatusChars/1000).toFixed(0)}K (${(uttStatusChars*100/totalOutputChars).toFixed(0)}%), subjects ${(subjectsChars/1000).toFixed(0)}K (${(subjectsChars*100/totalOutputChars).toFixed(0)}%), segmentSummaries ${(segSummChars/1000).toFixed(0)}K (${(segSummChars*100/totalOutputChars).toFixed(0)}%)`);
 
-        // Verbose per-subject breakdown to ai.log for capacity analysis
+        // Per-subject output breakdown, for capacity analysis
         const subjectDetails = batchResult.subjects.map(s => ({
             id: s.id,
             name: s.name,
@@ -168,7 +168,7 @@ export async function processBatchesWithState(
             contributionChars: JSON.stringify(s.speakerContributions || []).length,
             totalChars: JSON.stringify(s).length,
         }));
-        await logToFile(`Batch ${i + 1}/${batches.length} output breakdown`, {
+        logDiagnostic(`Batch ${i + 1}/${batches.length} output breakdown`, {
             utteranceStatuses: { count: batchResult.utteranceStatuses.length, chars: uttStatusChars },
             segmentSummaries: { count: batchResult.segmentSummaries.length, chars: segSummChars },
             subjects: { count: batchResult.subjects.length, chars: subjectsChars, details: subjectDetails },

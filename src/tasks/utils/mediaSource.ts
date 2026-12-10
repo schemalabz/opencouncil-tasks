@@ -107,6 +107,18 @@ export function sanitizeMediaUrl(value: string | undefined): string | undefined 
     }
 }
 
+/**
+ * A URL as a log line may show it: only the origin when it is http(s), a
+ * placeholder for any other URL, and unchanged when it is not a URL (a path).
+ * Paths and arbitrary query keys can grant access too, e.g. the hash in
+ * vimeo.com/<id>/<hash>, so no denylist of query keys is enough.
+ */
+export function loggableUrl(value: string): string {
+    if (!URL.canParse(value)) return value;
+    const url = new URL(value);
+    return url.protocol === 'https:' || url.protocol === 'http:' ? url.origin : '<url>';
+}
+
 /** The API view of a looked-up source. */
 export function toSourceInfo(info: MediaInfo): MediaSourceInfo {
     return {
@@ -173,7 +185,7 @@ const PERMANENT_ERRORS: ErrorClass[] = [
 /** A status returned by the plain HTTP transfer, not by a fragment downloader. */
 export class MediaHttpError extends Error {
     constructor(readonly status: number, url: string, statusText: string) {
-        super(`HTTP error getting ${url}: status: ${status} ${statusText}`);
+        super(`HTTP error getting ${loggableUrl(url)}: status: ${status} ${statusText}`);
         this.name = 'MediaHttpError';
     }
 }
@@ -192,17 +204,111 @@ export function classifyMediaError(err: unknown): { reason: MediaUnsupportedReas
 
 export const isPermanentMediaError = (err: unknown): boolean => classifyMediaError(err).permanent;
 
-/** The yt-dlp `ERROR:` line(s) of a failure, without the wrapper and warning noise. */
+const errorLines = (text: string): string[] =>
+    [...new Set(text.split('\n').map((l) => l.trim()).filter((l) => l.startsWith('ERROR:')))];
+
+// Failure prose does not need the object path or query. Preserve the provider origin
+// so callbacks, MCP histories and seed exports cannot become usable signed links.
+const urlsToOrigins = (text: string): string => text.replace(/https?:\/\/[^\s"'<>]+/gi, value => {
+    try { return new URL(value).origin; }
+    catch { return '[redacted media URL]'; }
+});
+
+const reasonOf = (text: string): MediaUnsupportedReason => classifyMediaError(new Error(text)).reason;
+
+/** The line of the text where the permanent class of the text matches, and where in the line. */
+function permanentLine(text: string): { line: string; at: number } | undefined {
+    for (const { pattern } of PERMANENT_ERRORS) {
+        const match = pattern.exec(text);
+        if (!match) continue;
+        const start = text.lastIndexOf('\n', match.index) + 1;
+        const end = text.indexOf('\n', match.index);
+        return { line: text.slice(start, end < 0 ? undefined : end), at: match.index - start };
+    }
+    return undefined;
+}
+
+/**
+ * The yt-dlp `ERROR:` line(s) of a failure, without the wrapper and warning noise. When the
+ * words of the permanent class are on another line, as in an excerpt of ytDlpFailure, that
+ * line stays too: the message classifies as the failure does.
+ */
 export function mediaErrorMessage(err: unknown): string {
     const message = (err as Error)?.message ?? String(err);
-    const errors = message.split('\n').map((l) => l.trim()).filter((l) => l.startsWith('ERROR:'));
-    const selected = errors.length ? [...new Set(errors)].join('\n') : message;
-    // Failure prose does not need the object path or query. Preserve the provider origin
-    // so callbacks, MCP histories and seed exports cannot become usable signed links.
-    return selected.replace(/https?:\/\/[^\s"'<>]+/gi, value => {
-        try { return new URL(value).origin; }
-        catch { return '[redacted media URL]'; }
-    });
+    const errors = errorLines(message);
+    if (!errors.length) return urlsToOrigins(message);
+    const kept = errors.join('\n');
+    const classLine = reasonOf(kept) === reasonOf(message) ? undefined : permanentLine(message)?.line.trim();
+    return urlsToOrigins(classLine ? `${kept}\n${classLine}` : kept);
+}
+
+const MAX_FAILURE_LENGTH = 600;
+const FAILURE_TAIL_LENGTH = 300;
+const EXCERPT_LENGTH = 200;
+
+const tail = (text: string, length: number): string =>
+    text.length > length ? `…${text.slice(-length)}` : text;
+
+/** The part of the line where a permanent class matches, at most EXCERPT_LENGTH chars. */
+function permanentExcerpt(text: string): string | undefined {
+    const found = permanentLine(text);
+    if (!found) return undefined;
+    const { line, at } = found;
+    if (line.length <= EXCERPT_LENGTH) return line;
+    const from = Math.max(0, Math.min(at - 50, line.length - EXCERPT_LENGTH));
+    return line.slice(from, from + EXCERPT_LENGTH);
+}
+
+/**
+ * A failed yt-dlp call as a new error that is safe to print. The raw error of the call
+ * holds the argv (the media URL and the proxy with its password), the whole stderr and,
+ * when the process cannot start, `spawnargs`; none of it travels further. The message
+ * holds yt-dlp's `ERROR:` lines, which the classifiers read. Without one, it names the
+ * kind of failure: Node's message of a timeout does not.
+ */
+export function ytDlpFailure(err: unknown, options: { proxy?: string; timeoutMs?: number } = {}): Error {
+    const raw = (err ?? {}) as { message?: unknown; stderr?: unknown; code?: unknown; killed?: unknown; signal?: unknown };
+    const clean = (text: string) => urlsToOrigins(options.proxy ? text.split(options.proxy).join('<proxy>') : text);
+    const message = clean(typeof raw.message === 'string' ? raw.message : String(err));
+    // execFile errors carry the stderr and the code; ytdlp-nodejs rebuilds its failures
+    // as plain messages, with the whole stderr after its prefix. Its code is null when a
+    // signal stopped the process.
+    const exited = /^yt-dlp exited with code (\d+|null): ([\s\S]*)$/.exec(message);
+    const body = exited ? exited[2] : message;
+
+    // A cut must not change how the failure is classified: when it drops the words that
+    // a permanent class reads, those words come back as an excerpt.
+    const keepingClass = (build: (room: number) => string): Error => {
+        const plain = build(0);
+        const excerpt = reasonOf(plain) === reasonOf(message) ? undefined : permanentExcerpt(body);
+        return new Error(excerpt ? `${build(excerpt.length + 1)}\n${excerpt}` : plain);
+    };
+
+    const errors = errorLines(body);
+    if (errors.length) {
+        const all = errors.join('\n');
+        return keepingClass((room) => {
+            const limit = MAX_FAILURE_LENGTH - room;
+            return all.length > limit ? `${all.slice(0, Math.max(limit - 1, errors[0].length))}…` : all;
+        });
+    }
+
+    const output = typeof raw.stderr === 'string' ? clean(raw.stderr).trim() : exited?.[2].trim() ?? '';
+    const startCode = typeof raw.code === 'string' && /^E[A-Z]+$/.test(raw.code)
+        ? raw.code
+        : /^Failed to start yt-dlp process: .*\b(E[A-Z]+)$/.exec(message)?.[1];
+    const exitCode = typeof raw.code === 'number' ? raw.code : exited?.[1];
+
+    let kind: string | undefined;
+    if (raw.killed === true && options.timeoutMs !== undefined) kind = `yt-dlp did not finish within its time limit of ${options.timeoutMs / 1000}s`;
+    else if (startCode) kind = `yt-dlp could not start (${startCode})`;
+    else if (typeof raw.signal === 'string') kind = `yt-dlp stopped by ${raw.signal}`;
+    else if (exitCode === 'null') kind = 'yt-dlp stopped without an exit code';
+    else if (exitCode !== undefined) kind = `yt-dlp exited with code ${exitCode}`;
+
+    if (!kind) return keepingClass((room) => tail(message, MAX_FAILURE_LENGTH - room));
+    if (!output || startCode) return keepingClass(() => kind);
+    return keepingClass((room) => `${kind}: ${tail(output, FAILURE_TAIL_LENGTH - room)}`);
 }
 
 

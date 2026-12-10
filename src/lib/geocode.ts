@@ -1,8 +1,16 @@
-import axios from 'axios';
+import { errorMessage } from './errorMessage.js';
 
 interface LatLng {
     lat: number;
     lng: number;
+}
+
+const GEOCODE_URL = 'https://maps.googleapis.com/maps/api/geocode/json';
+const GEOCODE_TIMEOUT_MS = 15_000;
+
+interface GeocodeResponse {
+    status: string;
+    results: Array<{ types?: string[]; geometry: { location: LatLng } }>;
 }
 
 /** Fallback country when a request omits one. ISO 3166-1 alpha-2. */
@@ -26,16 +34,16 @@ export const DEFAULT_COUNTRY = 'GR';
  */
 export async function geocodeLocation(location: string, country: string = DEFAULT_COUNTRY): Promise<LatLng | null> {
     try {
-        const response = await axios.get('https://maps.googleapis.com/maps/api/geocode/json', {
-            params: {
-                address: location,
-                components: `country:${country}`,
-                key: process.env.GOOGLE_API_KEY
-            }
-        });
+        const params = new URLSearchParams({ address: location, components: `country:${country}`, key: process.env.GOOGLE_API_KEY ?? '' });
+        const response = await fetch(`${GEOCODE_URL}?${params}`, { signal: AbortSignal.timeout(GEOCODE_TIMEOUT_MS) });
+        if (!response.ok) {
+            console.error(`Geocoding answered HTTP ${response.status}`);
+            return null;
+        }
+        const data = await response.json() as GeocodeResponse;
 
-        if (response.data.status === 'OK' && response.data.results.length > 0) {
-            const top = response.data.results[0];
+        if (data.status === 'OK' && data.results.length > 0) {
+            const top = data.results[0];
 
             if (top.types?.includes('country')) {
                 console.warn(`Geocode fell back to the country for "${location}" (country:${country}) — discarding`);
@@ -48,7 +56,8 @@ export async function geocodeLocation(location: string, country: string = DEFAUL
 
         return null;
     } catch (error) {
-        console.error('Error geocoding location:', error);
+        // The request URL carries the API key, so log the reason only.
+        console.error(`Error geocoding location: ${errorMessage(error)}`);
         return null;
     }
 }

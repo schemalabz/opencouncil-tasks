@@ -91,7 +91,7 @@ async function headExistingObject(client: aws.S3, bucket: string, key: string): 
         return { contentLength: head.ContentLength ?? -1 };
     } catch (error) {
         if (isMissingObjectError(error)) return null;
-        console.error(`Error checking file existence for ${key}:`, error);
+        console.error(`Error checking file existence for ${path.basename(key)}:`, error);
         throw error;
     }
 }
@@ -166,7 +166,7 @@ export const uploadToSpaces: Task<UploadFilesArgs, string[]> = async ({ files, s
         try {
             await putPublicFile(spacesEndpoint, bucketName, `${spacesPath}/${fileName}`, file);
             uploadedUrls.push(finalUrl);
-            console.log(`Uploaded file ${fileName} to ${finalUrl}`);
+            console.log(`Uploaded file ${fileName}`);
             onProgress("uploading", ((i + 1) / filesToUpload.length) * 100);
         } catch (error) {
             console.error(`Error uploading file ${fileName}:`, error);

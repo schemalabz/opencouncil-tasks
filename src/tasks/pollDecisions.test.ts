@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { format } from "node:util";
 import type { Decision } from '@schemalabs/diavgeia-cli';
 import type { PollDecisionsRequest } from "../types.js";
 
@@ -740,6 +741,24 @@ describe("pollDecisions - knownDecisions handshake", () => {
         // 'unread' is the one retried status
         expect(mockReadDecision).toHaveBeenCalledTimes(1);
         expect(result.decisions![0]).toMatchObject({ ada: "ADA-K", fromKnown: false, readStatus: "no_meeting_date" });
+    });
+
+    it("logs the reason of a read that fails on the network, and marks the decision unreadable", async () => {
+        const D1 = makeDecision({ ada: "ADA-R", subject: "Έγκριση προϋπολογισμού 2025" });
+        mockSearchAll.mockReturnValue(asyncIter([D1]));
+        // What fetch throws for a refused connection: the reason is only in the cause.
+        mockReadDecision.mockRejectedValueOnce(new TypeError("fetch failed", { cause: new Error("connect ECONNREFUSED 127.0.0.1:443") }));
+        const consoleLog = vi.spyOn(console, "log").mockImplementation(() => { });
+
+        const result = await pollDecisions(
+            makeRequest({ subjects: [{ subjectId: "subA", name: "Κάτι εντελώς διαφορετικό", agendaItemIndex: 1 }] }),
+            noopProgress,
+        );
+        const printed = consoleLog.mock.calls.map(args => format(...args));
+        consoleLog.mockRestore();
+
+        expect(printed).toContainEqual(expect.stringContaining("read failed for ADA-R: fetch failed (connect ECONNREFUSED 127.0.0.1:443)"));
+        expect(result.decisions![0]).toMatchObject({ ada: "ADA-R", readStatus: "unreadable" });
     });
 
     it("a known decision declaring this meeting joins the partition as a fact", async () => {
