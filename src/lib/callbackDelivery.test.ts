@@ -5,6 +5,9 @@ import path from 'path';
 import { deliverTerminalCallback, postCallback, RETRY_DELAYS_MS } from './callbackDelivery.js';
 import { saveFailedCallback, listFailedCallbacks } from './failedCallbackStore.js';
 
+// This module reaches CallbackServer, which loads the repo .env at import.
+vi.mock('dotenv', () => ({ default: { config: () => ({ parsed: {} }) } }));
+
 const url = 'https://opencouncil.gr/api/cities/chania/meetings/aug24_2026/taskStatuses/t1?token=abc';
 const payload = { status: 'success', result: { ok: true } };
 
@@ -182,12 +185,15 @@ describe('deliverTerminalCallback — disk persistence lifecycle', () => {
 describe('deliverTerminalCallback — when the payload cannot be persisted', () => {
     // Persisting is the last line of defence: nothing else still holds the result.
     // If the write fails too, the only place it can still be recovered from is the
-    // log — which is how the highlight lost in the 2026-08-24 incident was rebuilt.
+    // log on the host — which is how the highlight lost in the 2026-08-24 incident was rebuilt.
     const secretUrl = 'https://opencouncil.gr/api/cities/chania/meetings/aug24_2026/taskStatuses/t1?token=SUPERSECRET';
 
     let errors: string[];
+    let hostLines: string[];
+    const hostLog = async (line: string) => { hostLines.push(line); return { kept: true, file: '/host/logs/app.log' }; };
     beforeEach(() => {
         errors = [];
+        hostLines = [];
         vi.spyOn(console, 'log').mockImplementation(() => { });
         vi.spyOn(console, 'warn').mockImplementation(() => { });
         vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
@@ -198,35 +204,144 @@ describe('deliverTerminalCallback — when the payload cannot be persisted', () 
 
     const failingSave = () => vi.fn(async () => { throw new Error('EACCES: permission denied'); });
 
-    it('logs the payload so the result can still be recovered', async () => {
+    it('writes the payload to the host log so the result can still be recovered', async () => {
         const post = vi.fn(async () => ({ ok: false, status: 401 }));
 
-        await deliverTerminalCallback(secretUrl, payload, 'summarize', { post, sleep: spySleep(), save: failingSave() });
+        await deliverTerminalCallback(secretUrl, payload, 'summarize', { post, sleep: spySleep(), save: failingSave(), hostLog });
 
-        const logged = errors.join('\n');
-        expect(logged).toContain('"ok":true');
+        const kept = hostLines.join('\n');
+        expect(kept).toContain('"ok":true');
         // Enough to locate the task without the URL: the same meeting id the CLI listing
         // and the filename use, plus the task status id.
-        expect(logged).toContain('chania/aug24_2026');
-        expect(logged).toContain('t1');
+        expect(kept).toContain('chania/aug24_2026');
+        expect(kept).toContain('t1');
+        expect(errors.join('\n')).toContain('are in /host/logs/app.log on the host');
     });
 
-    it('includes the callback URL, token and all, so the payload can be posted back', async () => {
+    it('includes the callback URL, token and all, in the host log only', async () => {
         // Without the token the dump is only half a recovery: the result with nowhere to
-        // send it. This rare line is the only one that carries the token.
+        // send it. The container's output is shipped off the host, so it never gets the line.
         const post = vi.fn(async () => ({ ok: false, status: 401 }));
 
-        await deliverTerminalCallback(secretUrl, payload, 'summarize', { post, sleep: spySleep(), save: failingSave() });
+        await deliverTerminalCallback(secretUrl, payload, 'summarize', { post, sleep: spySleep(), save: failingSave(), hostLog });
 
-        expect(errors.join('\n')).toContain(secretUrl);
+        expect(hostLines.join('\n')).toContain(secretUrl);
+        expect(errors.join('\n')).not.toContain('SUPERSECRET');
+        expect(errors.join('\n')).not.toContain('"ok":true');
+    });
+
+    it('says the result is lost when the host log is not open either', async () => {
+        const post = vi.fn(async () => ({ ok: false, status: 401 }));
+
+        await deliverTerminalCallback(secretUrl, payload, 'summarize', { post, sleep: spySleep(), save: failingSave(), hostLog: async () => ({ kept: false, file: '/host/logs/app.log' }) });
+
+        expect(errors.join('\n')).toContain('/host/logs/app.log cannot be written either. The result is lost');
+        expect(errors.join('\n')).not.toContain('SUPERSECRET');
     });
 
     it('does not dump the payload when persistence succeeded', async () => {
         const post = vi.fn(async () => ({ ok: false, status: 401 }));
         const save = vi.fn(async () => '/tmp/saved.json');
 
-        await deliverTerminalCallback(secretUrl, payload, 'summarize', { post, sleep: spySleep(), save });
+        await deliverTerminalCallback(secretUrl, payload, 'summarize', { post, sleep: spySleep(), save, hostLog });
 
+        expect(hostLines).toEqual([]);
         expect(errors.join('\n')).not.toContain('"ok":true');
+    });
+});
+
+describe('deliverTerminalCallback — the default host log', () => {
+    // The other tests inject hostLog. These run the real writeToHostLog, so that a change
+    // that sends the recovery copy, token and all, to the output the logs service ships fails here.
+    const secretUrl = 'https://opencouncil.gr/api/cities/chania/meetings/aug24_2026/taskStatuses/t1?token=SUPERSECRET';
+    let restoreStdio: (() => void) | undefined;
+    let restoreDir: (() => void) | undefined;
+    afterEach(() => {
+        restoreStdio?.();
+        restoreStdio = undefined;
+        restoreDir?.();
+        restoreDir = undefined;
+        vi.restoreAllMocks();
+        vi.unstubAllEnvs();
+        vi.doUnmock('node:fs');
+        vi.resetModules();
+    });
+
+    /**
+     * Enables the real log persistence in `dir`, captures stdout, stderr and the console,
+     * and gives up a callback whose payload cannot be saved. `beforeGiveUp` gets the stream of app.log.
+     */
+    async function giveUpWithHostLog(dir: string, beforeGiveUp?: (stream: fs.WriteStream) => Promise<void>) {
+        const out = process.stdout.write, err = process.stderr.write;
+        restoreStdio = () => { process.stdout.write = out; process.stderr.write = err; };
+        const written: string[] = [];
+        process.stdout.write = ((chunk: unknown) => { written.push(String(chunk)); return true; }) as typeof process.stdout.write;
+        process.stderr.write = ((chunk: unknown) => { written.push(String(chunk)); return true; }) as typeof process.stderr.write;
+        const consoleLines: string[] = [];
+        for (const method of ['log', 'warn', 'error'] as const) {
+            vi.spyOn(console, method).mockImplementation((...args: unknown[]) => { consoleLines.push(args.map(String).join(' ')); });
+        }
+        const realFs = await vi.importActual<typeof import('node:fs')>('node:fs');
+        let stream: fs.WriteStream | undefined;
+        vi.doMock('node:fs', () => ({
+            ...realFs,
+            createWriteStream: (...args: Parameters<typeof realFs.createWriteStream>) => (stream = realFs.createWriteStream(...args)),
+        }));
+        vi.stubEnv('LOG_DIR', dir);
+        // A fresh module graph, so that callbackDelivery's default hostLog is the persistence enabled here.
+        vi.resetModules();
+        const persistence = await import('./logPersistence.js');
+        persistence.enableLogPersistence();
+        const delivery = await import('./callbackDelivery.js');
+        if (beforeGiveUp && stream) await beforeGiveUp(stream);
+
+        await delivery.deliverTerminalCallback(secretUrl, payload, 'summarize', {
+            post: async () => ({ ok: false, status: 401 }),
+            sleep: spySleep(),
+            save: async () => { throw new Error('EACCES: permission denied'); },
+        });
+        await persistence.writeToHostLog('barrier'); // writes on one stream complete in order
+
+        return { written, consoleLines };
+    }
+
+    const readIfThere = (file: string) => fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+
+    it('keeps the recovery copy in app.log and off stdout, stderr and the console', async () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cb-host-'));
+
+        const { written, consoleLines } = await giveUpWithHostLog(dir);
+
+        expect(fs.readFileSync(path.join(dir, 'app.log'), 'utf8')).toContain('token=SUPERSECRET');
+        expect([...written, ...consoleLines].join('\n')).not.toContain('SUPERSECRET');
+        expect(consoleLines.join('\n')).toContain(`are in ${path.join(dir, 'app.log')} on the host`);
+    });
+
+    it('appends the recovery copy to app.log when its stream closed after a write error', async () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cb-host-'));
+
+        const { written, consoleLines } = await giveUpWithHostLog(dir, async stream => {
+            if (stream.pending) await new Promise<void>(resolve => stream.once('open', () => resolve()));
+            stream.destroy(Object.assign(new Error('i/o error'), { code: 'EIO' }));
+            await new Promise<void>(resolve => stream.once('close', () => resolve()));
+        });
+
+        const file = fs.readFileSync(path.join(dir, 'app.log'), 'utf8');
+        expect(file).toContain(secretUrl);
+        expect(file).toContain('"ok":true');
+        expect([...written, ...consoleLines].join('\n')).not.toContain('SUPERSECRET');
+        expect(consoleLines.join('\n')).toContain(`are in ${path.join(dir, 'app.log')} on the host`);
+        expect(consoleLines.join('\n')).not.toContain('The result is lost');
+    });
+
+    it('says the result is lost, and prints no token, when the folder cannot be written', async () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cb-host-'));
+        fs.chmodSync(dir, 0o555);
+        restoreDir = () => fs.chmodSync(dir, 0o755);
+
+        const { written, consoleLines } = await giveUpWithHostLog(dir);
+
+        expect(consoleLines.join('\n')).toContain('The result is lost');
+        expect([...written, ...consoleLines, readIfThere(path.join(dir, 'app.log'))].join('\n')).not.toContain('SUPERSECRET');
     });
 });

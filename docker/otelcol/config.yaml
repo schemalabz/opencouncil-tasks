@@ -1,0 +1,177 @@
+# Ships the logs of this Compose project's containers to PostHog Logs over
+# OTLP. docs/logs.md describes the records and the settings.
+#
+# It reads Docker's json-file logs. Each service in docker-compose.yml labels
+# its lines with its Compose project and service, so this collector keeps only
+# the lines of its own project: production and staging share the host.
+
+extensions:
+  file_storage:
+    directory: /var/lib/otelcol
+    create_directory: true
+
+receivers:
+  file_log:
+    include: [/var/lib/docker/containers/*/*-json.log]
+    # A first start must not ship the history already on the host.
+    start_at: end
+    storage: file_storage
+    # In a burst the memory limiter refuses a batch. The receiver then stops
+    # reading and sends the batch again, in place of dropping it.
+    retry_on_failure:
+      enabled: true
+    include_file_path: true
+    include_file_name: false
+    operators:
+      - type: container
+        format: docker
+        add_metadata_from_filepath: false
+      - type: filter
+        drop_ratio: 1.0
+        expr: >-
+          attributes.attrs == nil
+          or attributes.attrs["com.docker.compose.project"] != "${env:COMPOSE_PROJECT_NAME}"
+          or attributes.attrs["com.docker.compose.service"] == "logs"
+      # Docker splits a line longer than 16 KB into parts; only the last part ends with a newline.
+      - type: recombine
+        combine_field: body
+        combine_with: ""
+        is_last_entry: body matches "\n$"
+        source_identifier: attributes["log.file.path"]
+        max_log_size: 1MiB
+      - type: add
+        field: attributes["service.name"]
+        value: 'EXPR(attributes.attrs["com.docker.compose.service"] == "app" ? "opencouncil-tasks" : attributes.attrs["com.docker.compose.service"])'
+      - type: remove
+        field: attributes.attrs
+      - type: remove
+        field: attributes["log.file.path"]
+      - type: router
+        routes:
+          - output: record
+            expr: 'body matches "^\\{\"level\":\""'
+          - output: redis
+            expr: 'attributes["service.name"] == "redis"'
+        default: text
+
+      # A JSON record of the app's logger (src/lib/structuredConsole.ts).
+      - id: record
+        type: json_parser
+        parse_from: body
+        parse_to: attributes
+        severity:
+          parse_from: attributes.level
+      - type: trace_parser
+        on_error: send_quiet
+        trace_id:
+          parse_from: attributes.trace_id
+        span_id:
+          parse_from: attributes.span_id
+      - type: move
+        from: attributes.msg
+        to: body
+      - type: remove
+        field: attributes.level
+      - type: remove
+        field: attributes.time
+        if: attributes.time != nil
+      - type: remove
+        field: attributes.trace_id
+        if: attributes.trace_id != nil
+      - type: remove
+        field: attributes.span_id
+        if: attributes.span_id != nil
+        output: end
+
+      # Redis marks a line's level with one character after the time.
+      - id: redis
+        type: regex_parser
+        parse_from: body
+        regex: '^\d+:[A-Z] \d+ \w+ \d+ [\d:.]+ (?P<level>[.*#-]) '
+        on_error: send_quiet
+        severity:
+          parse_from: attributes.level
+          mapping:
+            debug: '.'
+            info: ['-', '*']
+            warn: '#'
+      - type: remove
+        field: attributes.level
+        if: attributes.level != nil
+        output: end
+
+      # A line of plain text: another container, or a Node crash on stderr.
+      - id: text
+        type: regex_parser
+        parse_from: body
+        regex: '(?i)\b(?P<level>fatal|critical|error|exception|traceback|warning|warn|notice|info|debug)\b'
+        on_error: send_quiet
+        severity:
+          parse_from: attributes.level
+          mapping:
+            error: [critical, exception, traceback]
+            warn: warning
+            info: notice
+      - type: remove
+        field: attributes.level
+        if: attributes.level != nil
+      - id: end
+        type: noop
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 150
+    spike_limit_mib: 30
+  # Every service.name becomes its own resource, so PostHog can filter on it.
+  groupbyattrs:
+    keys: [service.name]
+  resource:
+    attributes:
+      - key: deployment.environment.name
+        value: ${env:DEPLOYMENT_ENV}
+        action: upsert
+  # The collector does not mask anything: the code keeps secrets out of its
+  # lines (docs/logs.md). It only cuts a body that is too long.
+  transform:
+    error_mode: ignore
+    log_statements:
+      - context: log
+        conditions:
+          - IsString(body)
+        statements:
+          - replace_pattern(body, "\\n$", "")
+          # PostHog rejects a request over 2 MB: 50 records of at most 16 KB stay under it.
+          # Substring counts bytes and can split a character; the regex then reads the
+          # broken end as U+FFFD and removes it, so the body stays valid UTF-8.
+          - set(cache["cut"], true) where Len(body) > 16000
+          - set(body, Substring(body, 0, 16000)) where cache["cut"] == true
+          - replace_pattern(body, "\\x{FFFD}+$", "") where cache["cut"] == true
+          - set(body, Concat([body, "… [truncated]"], "")) where cache["cut"] == true
+  batch:
+    send_batch_size: 50
+    send_batch_max_size: 50
+    timeout: 5s
+
+exporters:
+  otlp_http:
+    logs_endpoint: https://eu.i.posthog.com/i/v1/logs
+    headers:
+      Authorization: Bearer ${env:POSTHOG_PROJECT_TOKEN}
+    compression: gzip
+    retry_on_failure:
+      enabled: true
+    sending_queue:
+      enabled: true
+      storage: file_storage
+
+service:
+  extensions: [file_storage]
+  telemetry:
+    logs:
+      level: warn
+  pipelines:
+    logs:
+      receivers: [file_log]
+      processors: [memory_limiter, groupbyattrs, resource, transform, batch]
+      exporters: [otlp_http]

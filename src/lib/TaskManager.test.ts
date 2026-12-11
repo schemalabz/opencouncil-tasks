@@ -1,11 +1,18 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import express from 'express';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Writable } from 'node:stream';
 import { DuplicateTaskIdError, TaskManager, taskManager } from './TaskManager.js';
 import { Task } from '../tasks/pipeline.js';
 import mediaContract from '../../scripts/fixtures/media-contract.json' with { type: 'json' };
 import { MediaDownloadError } from '../tasks/utils/mediaSource.js';
 import type { FixTranscriptRequest } from '../types.js';
 import { abortableSleep, getTaskControl, throwIfCancelled } from './taskControl.js';
+import { createLogger, structureConsole } from './structuredConsole.js';
+import { getRunState } from './telemetry/context.js';
+import { withPhaseSpan } from './observability.js';
 
 // serveTask is the funnel every task endpoint goes through, so the callback
 // URL check belongs to it rather than to any one route.
@@ -151,6 +158,30 @@ describe('TaskManager cancellation', () => {
         await completion;
         expect(callbacks.payloads.at(-1).status).toBe('error');
         expect(callbacks.payloads.at(-1).error).toBe('boom');
+    });
+
+    it('logs a task error before its error callback, so a slow delivery does not hold the line back', async () => {
+        const order: string[] = [];
+        vi.stubGlobal('fetch', vi.fn(async (_url: any, init: any) => {
+            order.push(`callback ${JSON.parse(init.body).status}`);
+            return new Response('ok');
+        }));
+        const error = vi.spyOn(console, 'error').mockImplementation((message: unknown) => { order.push(String(message)); });
+        const manager = new TaskManager(2);
+        const failingTask: Task<{}, string> = async () => { throw new Error('boom'); };
+        await manager.runTaskWithCallback(failingTask, {}, 'http://cb', 'test').completion;
+        error.mockRestore();
+        expect(order.slice(-2)).toEqual(['Error in task:', 'callback error']);
+    });
+
+    it('names the running tasks with their trace ids, for a crash line', async () => {
+        stubCallbacks();
+        const manager = new TaskManager(2);
+        const { taskId, completion } = manager.runTaskWithCallback(slowTask, { steps: 2 }, 'http://cb', 'test');
+        await new Promise(resolve => setTimeout(resolve, 20));
+        expect(manager.describeRunningTasks()).toMatch(new RegExp(`^test ${taskId} \\(trace_id [0-9a-f]{32}\\)$`));
+        await completion;
+        expect(manager.describeRunningTasks()).toBe('');
     });
 
     it('a task that only reports progress is cancelled at the onProgress checkpoint', async () => {
@@ -441,5 +472,139 @@ describe('TaskManager media failure callbacks', () => {
         const { completion } = manager.runTaskWithCallback(async () => { throw new Error('ASR failed'); }, {}, 'http://cb', 'transcribe', 6);
         await completion;
         expect(callbacks.payloads.at(-1)).not.toHaveProperty('mediaFailure');
+    });
+});
+
+describe('TaskManager log fields', () => {
+    const METHODS = ['debug', 'log', 'info', 'warn', 'error'] as const;
+    let restore: (() => void) | undefined;
+    afterEach(() => { restore?.(); restore = undefined; vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
+
+    // The records that console calls give in JSON mode (LOG_FORMAT=json).
+    function captureConsole() {
+        const lines: string[] = [];
+        const saved = METHODS.map(m => console[m]);
+        restore = () => METHODS.forEach((m, i) => { console[m] = saved[i]; });
+        structureConsole(createLogger(new Writable({ write(c, _e, done) { lines.push(String(c)); done(); } })));
+        return () => lines.map(l => JSON.parse(l) as Record<string, unknown>);
+    }
+
+    it.each([
+        ['succeeds', async () => 'done'],
+        ['fails', async () => { throw new Error('boom'); }],
+    ])('gives every callback line of a task that %s the run trace id, task and meeting', async (_l, body) => {
+        vi.stubGlobal('fetch', vi.fn(async () => new Response('ok')));
+        const records = captureConsole();
+        let runTrace: string | undefined;
+        let described = '';
+        const manager = new TaskManager(2);
+        const task: Task<{}, string> = async () => {
+            runTrace = getRunState()?.run.traceId;
+            described = manager.describeRunningTasks();
+            return body();
+        };
+        const url = 'https://opencouncil.gr/api/cities/chania/meetings/aug24_2026/taskStatuses/t1?token=x';
+        await manager.runTaskWithCallback(task, {}, url, 'summarize').completion;
+        restore?.(); restore = undefined;
+
+        expect(runTrace).toMatch(/^[0-9a-f]{32}$/);
+        expect(described).toContain(`(trace_id ${runTrace})`);
+        const callbackLines = records().filter(r => /callback|Error in task/.test(String(r.msg)));
+        expect(callbackLines.length).toBeGreaterThanOrEqual(2);
+        for (const r of callbackLines) {
+            expect(r).toMatchObject({ trace_id: runTrace, 'task.type': 'summarize', 'task.id': 't1', meeting: 'chania/aug24_2026' });
+        }
+    });
+
+    it('gives a line inside a phase the phase span id and the run trace id', async () => {
+        vi.stubGlobal('fetch', vi.fn(async () => new Response('ok')));
+        const records = captureConsole();
+        let runTrace: string | undefined;
+        let spanId: string | undefined;
+        const manager = new TaskManager(2);
+        const task: Task<{}, string> = async () => withPhaseSpan('Phase 1', async () => {
+            runTrace = getRunState()?.run.traceId;
+            spanId = getRunState()?.phase?.id;
+            console.log('inside the phase');
+            return 'done';
+        });
+        await manager.runTaskWithCallback(task, {}, 'https://opencouncil.gr/api/cities/chania/meetings/aug24_2026/taskStatuses/t1?token=x', 'summarize').completion;
+        restore?.(); restore = undefined;
+
+        expect(spanId).toMatch(/^[0-9a-f]{16}$/);
+        expect(records().find(r => r.msg === 'inside the phase')).toMatchObject({
+            trace_id: runTrace, span_id: spanId, 'task.type': 'summarize', 'task.id': 't1', meeting: 'chania/aug24_2026',
+        });
+    });
+
+    it('gives every line of a queued task, from its queued line on, its own run trace id, task and meeting', async () => {
+        vi.stubGlobal('fetch', vi.fn(async () => new Response('ok')));
+        const records = captureConsole();
+        const manager = new TaskManager(1);
+        const runTraces: Record<string, string | undefined> = {};
+        const slow: Task<{}, string> = async () => {
+            const run = getRunState()?.run;
+            if (run) runTraces[run.taskId] = run.traceId;
+            await new Promise(r => setTimeout(r, 30));
+            return 'done';
+        };
+        const first = manager.runTaskWithCallback(slow, {}, 'https://opencouncil.gr/api/cities/chania/meetings/m1/taskStatuses/a1?token=x', 'summarize');
+        const second = manager.runTaskWithCallback(slow, {}, 'https://opencouncil.gr/api/cities/chania/meetings/m2/taskStatuses/b2?token=x', 'summarize');
+        await Promise.all([first.completion, second.completion]);
+        restore?.(); restore = undefined;
+
+        expect(runTraces.b2).toMatch(/^[0-9a-f]{32}$/);
+        expect(runTraces.b2).not.toBe(runTraces.a1);
+        const lines = records().filter(r => /\bb2\b/.test(String(r.msg)));
+        expect(lines.map(r => r.msg)).toEqual(expect.arrayContaining([
+            expect.stringMatching(/queued as b2/),
+            expect.stringMatching(/^Sending processing callback .*\/b2$/),
+            expect.stringMatching(/^Sending success callback .*\/b2$/),
+        ]));
+        for (const r of lines) {
+            expect(r).toMatchObject({ trace_id: runTraces.b2, 'task.type': 'summarize', 'task.id': 'b2', meeting: 'chania/m2' });
+        }
+    });
+
+    it('gives every line of a task cancelled in the queue its task, meeting and one trace id, retries and UNRECOVERABLE line included', async () => {
+        // A data dir under a file: the payload cannot be saved, so delivery ends UNRECOVERABLE.
+        const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-fields-'));
+        const file = path.join(tmp, 'not-a-dir');
+        fs.writeFileSync(file, '');
+        vi.stubEnv('DATA_DIR', path.join(file, 'data'));
+        let cancelAttempts = 0;
+        vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init: { body: string }) => {
+            if (JSON.parse(init.body).status !== 'cancelled') return new Response('ok');
+            // One retryable failure, then one that is not: a retry line, then the UNRECOVERABLE line.
+            return new Response('no', { status: ++cancelAttempts === 1 ? 503 : 400 });
+        }));
+        const records = captureConsole();
+        const manager = new TaskManager(1);
+        let release!: () => void;
+        const blocking: Task<{}, string> = () => new Promise(resolve => { release = () => resolve('done'); });
+        const first = manager.runTaskWithCallback(blocking, {}, 'https://opencouncil.gr/api/cities/chania/meetings/m1/taskStatuses/a1?token=x', 'summarize');
+        await new Promise(r => setTimeout(r, 10));
+        const start = records().length;
+        const second = manager.runTaskWithCallback(blocking, {}, 'https://opencouncil.gr/api/cities/chania/meetings/m2/taskStatuses/b2?token=x', 'summarize');
+        expect(manager.cancelTask(second.taskId)).toBe('cancelled');
+        await second.completion;
+        const lines = records().slice(start);
+        release();
+        await first.completion;
+        restore?.(); restore = undefined;
+        fs.rmSync(tmp, { recursive: true });
+
+        expect(lines.map(r => String(r.msg))).toEqual(expect.arrayContaining([
+            expect.stringMatching(/queued as b2/),
+            expect.stringMatching(/^Sending processing callback/),
+            expect.stringMatching(/^Sending cancelled callback/),
+            expect.stringMatching(/retrying in 1s/),
+            expect.stringMatching(/^UNRECOVERABLE /),
+        ]));
+        const traceId = lines[0].trace_id;
+        expect(traceId).toMatch(/^[0-9a-f]{32}$/);
+        for (const r of lines) {
+            expect(r).toMatchObject({ trace_id: traceId, 'task.type': 'summarize', 'task.id': 'b2', meeting: 'chania/m2' });
+        }
     });
 });

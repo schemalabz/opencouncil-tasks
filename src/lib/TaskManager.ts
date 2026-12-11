@@ -9,6 +9,8 @@ import { getLanguageConfig } from './language.js';
 import { parseAuthorityType } from './authority.js';
 import dotenv from 'dotenv';
 import { runWithTaskTrace } from './observability.js';
+import { newTraceId } from './telemetry/context.js';
+import { withLogFields } from './structuredConsole.js';
 import { validateCallbackUrl, extractMeetingId, taskStatusIdFromUrl } from '../utils.js';
 import { postCallback, deliverTerminalCallback } from './callbackDelivery.js';
 import { LlmMode, TaskCancelledError, TaskControl, batchFirstEnabled, isCancellation, newTaskControl, runWithTaskControl } from './taskControl.js';
@@ -58,6 +60,21 @@ type RunningTask = Omit<CallbackPayload, "result" | "error"> & {
     taskId: string,
 };
 
+/**
+ * The log identity of a task: the trace id of its telemetry run, and the fields
+ * of every line of the task. Made once, when the task is accepted, so that the
+ * lines of a queued task and of a task cancelled in the queue carry it too.
+ */
+type TaskLog = { traceId: string; fields: Record<string, string> };
+
+function newTaskLog(taskType: string, taskId: string, callbackUrl: string): TaskLog {
+    const traceId = newTraceId();
+    const fields: Record<string, string> = { trace_id: traceId, 'task.type': taskType, 'task.id': taskId };
+    const meeting = extractMeetingId(callbackUrl);
+    if (meeting !== 'unknown') fields.meeting = meeting;
+    return { traceId, fields };
+}
+
 // Task queue item with all necessary information to run a task
 type QueuedTask<T, R> = {
     task: Task<T, R>;
@@ -67,12 +84,14 @@ type QueuedTask<T, R> = {
     createdAt: Date;
     version?: number;
     taskId: string;
+    log: TaskLog;
     onDone?: () => void;
 };
 
 export class TaskManager {
     private runningTasks: Map<string, RunningTask> = new Map();
     private taskControls: Map<string, TaskControl> = new Map();
+    private taskLogs: Map<string, TaskLog> = new Map();
     private taskQueue: Array<QueuedTask<any, any>> = [];
     private taskCounter: number = 0;
     private maxParallelTasks: number;
@@ -92,6 +111,13 @@ export class TaskManager {
             // its calls stream regardless, and the view should say so.
             llmMode: batchFirstEnabled() ? this.taskControls.get(taskId)?.llmMode ?? 'batch' : 'streaming',
         }));
+    }
+
+    /** The running tasks with their trace ids, for a line that has no task of its own. */
+    public describeRunningTasks(): string {
+        return Array.from(this.runningTasks.values())
+            .map(({ taskType, taskId }) => `${taskType} ${taskId} (trace_id ${this.taskLogs.get(taskId)?.traceId ?? 'unknown'})`)
+            .join(', ');
     }
 
     public getQueuedTasksCount(): number {
@@ -116,23 +142,42 @@ export class TaskManager {
         while (this.runningTasks.size < this.maxParallelTasks && this.taskQueue.length > 0) {
             const nextTask = this.taskQueue.shift();
             if (nextTask) {
-                const { task, input, callbackUrl, taskType, taskId, version, onDone } = nextTask;
-                void this.executeTask(task, input, callbackUrl, taskType, taskId, version).finally(() => onDone?.());
+                const { task, input, callbackUrl, taskType, taskId, log, version, onDone } = nextTask;
+                void this.executeTask(task, input, callbackUrl, taskType, taskId, log, version).finally(() => onDone?.());
             }
         }
     }
 
-    private async executeTask<T, R>(
+    /**
+     * Runs the task under its log fields: the callbacks and the error line run
+     * outside the telemetry run itself. A task started from the end of this one
+     * gets only its own fields.
+     */
+    private executeTask<T, R>(
         task: Task<T, R>,
         input: T,
         callbackUrl: string,
         taskType: string,
         taskId: string,
+        log: TaskLog,
+        version?: number
+    ): Promise<void> {
+        return withLogFields(log.fields, () => this.executeTraced(task, input, callbackUrl, taskType, taskId, log, version));
+    }
+
+    private async executeTraced<T, R>(
+        task: Task<T, R>,
+        input: T,
+        callbackUrl: string,
+        taskType: string,
+        taskId: string,
+        log: TaskLog,
         version?: number
     ): Promise<void> {
         const createdAt = new Date();
         const control = newTaskControl(taskId);
         this.taskControls.set(taskId, control);
+        this.taskLogs.set(taskId, log);
         try {
             const initialUpdate: RunningTask = {
                 status: "processing",
@@ -154,7 +199,7 @@ export class TaskManager {
             }
 
             const result = await runWithTaskControl(control, () => runWithTaskTrace(
-                { taskType, version, input, callbackUrl, taskId },
+                { taskType, version, input, callbackUrl, taskId, traceId: log.traceId },
                 () => task(input, (stage, progressPercent) => {
                     // Universal cancellation checkpoint: every task reports
                     // progress, so every task observes cancellation here
@@ -207,7 +252,7 @@ export class TaskManager {
                 version,
                 taskId,
             };
-            await this.sendCallback(callbackUrl, errorUpdate);
+            // The error line comes first: delivering the callback can retry for minutes.
             if (cancelled) {
                 // Still log the underlying error: a genuine crash can land inside the
                 // cancel window, and the payload deliberately carries no error field.
@@ -219,7 +264,9 @@ export class TaskManager {
             } else {
                 console.error('Error in task:', error);
             }
+            await this.sendCallback(callbackUrl, errorUpdate);
         } finally {
+            this.taskLogs.delete(taskId);
             this.runningTasks.delete(taskId);
             this.taskControls.delete(taskId);
             this.processQueue();
@@ -240,30 +287,32 @@ export class TaskManager {
         if (this.runningTasks.has(taskId) || this.taskQueue.some(t => t.taskId === taskId)) {
             throw new DuplicateTaskIdError(taskId);
         }
+        const log = newTaskLog(taskType, taskId, callbackUrl);
 
         if (this.runningTasks.size >= this.maxParallelTasks) {
             let onDone!: () => void;
             const completion = new Promise<void>(resolve => { onDone = resolve; });
             const queuedTask: QueuedTask<T, R> = {
-                task, input, callbackUrl, taskType, createdAt: new Date(), version, taskId, onDone,
+                task, input, callbackUrl, taskType, createdAt: new Date(), version, taskId, log, onDone,
             };
             this.taskQueue.push(queuedTask);
-            console.log(`Task ${taskType} queued as ${taskId}. Current queue size: ${this.taskQueue.length}`);
-
-            void this.sendCallback(callbackUrl, {
-                status: "processing",
-                stage: "queued",
-                progressPercent: 0,
-                createdAt: queuedTask.createdAt,
-                lastUpdatedAt: queuedTask.createdAt,
-                taskType,
-                version,
-                taskId,
+            withLogFields(log.fields, () => {
+                console.log(`Task ${taskType} queued as ${taskId}. Current queue size: ${this.taskQueue.length}`);
+                void this.sendCallback(callbackUrl, {
+                    status: "processing",
+                    stage: "queued",
+                    progressPercent: 0,
+                    createdAt: queuedTask.createdAt,
+                    lastUpdatedAt: queuedTask.createdAt,
+                    taskType,
+                    version,
+                    taskId,
+                });
             });
             return { taskId, completion };
         }
 
-        return { taskId, completion: this.executeTask(task, input, callbackUrl, taskType, taskId, version) };
+        return { taskId, completion: this.executeTask(task, input, callbackUrl, taskType, taskId, log, version) };
     }
 
     /**
@@ -278,7 +327,7 @@ export class TaskManager {
             // Resolve completion only after the callback delivery attempt, matching
             // the running-task path where the terminal callback is awaited before
             // the task promise settles.
-            void this.sendCallback(queued.callbackUrl, {
+            void withLogFields(queued.log.fields, () => this.sendCallback(queued.callbackUrl, {
                 status: "cancelled",
                 stage: "cancelled",
                 progressPercent: 0,
@@ -287,7 +336,7 @@ export class TaskManager {
                 taskType: queued.taskType,
                 version: queued.version,
                 taskId,
-            }).finally(() => queued.onDone?.());
+            })).finally(() => queued.onDone?.());
             return 'cancelled';
         }
         const control = this.taskControls.get(taskId);
