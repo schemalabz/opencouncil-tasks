@@ -89,9 +89,7 @@ jobs:
           set -euo pipefail
 
           PR_NUM="${{ github.event.pull_request.number }}"
-          PORT=$((4000 + PR_NUM))
-
-          echo "Cleaning up preview for PR #$PR_NUM (port $PORT)"
+          echo "Cleaning up preview for PR #$PR_NUM"
 
           # Setup SSH
           mkdir -p ~/.ssh
@@ -130,7 +128,7 @@ jobs:
             const body = '## Preview deployment cleaned up\n\n'
               + 'The preview instance for this PR has been destroyed.\n\n'
               + '**Removed:**\n'
-              + '- Preview service (port ' + (4000 + prNumber) + ')\n'
+              + '- Preview service\n'
               + '- Caddy reverse proxy configuration\n\n'
               + '---\n'
               + '*Automatic cleanup on PR close*';

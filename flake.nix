@@ -122,7 +122,7 @@ EOF
         # Keep the old preview URLs answering with 301s during the move;
         # drop once the migration settles.
         redirectFrom = [ "pr-@id@.tasks.opencouncil.gr" ];
-        basePort = 4000;
+        basePort = 40000;
 
         cachix = {
           enable = true;

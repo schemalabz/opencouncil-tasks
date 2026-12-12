@@ -31,7 +31,7 @@ Before starting, ensure you have:
                         │                    ▼                      │
                         │  ┌────────────────────────────────────┐  │
                         │  │ systemd: opencouncil-tasks-preview@│  │
-                        │  │   localhost:4000+N                 │  │
+                        │  │   localhost:40000+N                │  │
                         │  └────────────────────────────────────┘  │
                         └──────────────────────────────────────────┘
 ```
@@ -177,7 +177,7 @@ module — project behavior (start script, hooks) comes from each app flake's
   # Caddy web server (if not already configured)
   services.caddy.enable = true;
 
-  # Per-PR previews for both projects (opencouncil on 3000+N, tasks on 4000+N)
+  # Per-PR previews for both projects (opencouncil on 3000+N, tasks on 40000+N)
   services.pr-previews = {
     enable = true;
     user = "opencouncil";
@@ -360,7 +360,7 @@ To exercise a task endpoint against a running preview (`https://pr-<N>.tasks.ope
 
 - **Auth**: the preview runs on whatever `pr-<N>.tasks.opencouncil.dev` resolves to. Get the Bearer token from `API_TOKENS` in the preview's env file (`/var/lib/opencouncil-tasks-previews/.env` on that droplet). Verify with `GET /health` + the token → response includes `"authenticated": true`.
 - **Pipeline endpoints work**: previews carry real `DO_SPACES_*` credentials (their own `opencouncil-previews` bucket), the yt-dlp and deno the flake pinned at build, and `YTDLP_PROXY`. Storage and download stages are exercisable end to end. `./scripts/smoke.sh` locally remains the faster loop for a full pipeline run.
-- **After editing the preview env**, restart the service: `systemctl restart opencouncil-tasks-preview@<4000+N>`. Confirm the variable actually loaded via `/proc/<MainPID>/environ` — `systemctl show -p Environment` does **not** show `EnvironmentFile` vars and gives a false negative.
+- **After editing the preview env**, restart the service: `systemctl restart opencouncil-tasks-preview@<40000+N>`. Confirm the variable actually loaded via `/proc/<MainPID>/environ` — `systemctl show -p Environment` does **not** show `EnvironmentFile` vars and gives a false negative.
 - **Capturing callbacks**: run a callback listener (`./scripts/cb-listener.py` — appends each callback body to a JSONL file) + ngrok locally, not on the droplet (its bare NixOS PATH has no python/node). The `callbackUrl` must be a domain or localhost — `validateUrl` rejects bare IPs.
 
 ---
@@ -377,10 +377,10 @@ To exercise a task endpoint against a running preview (`https://pr-<N>.tasks.ope
 
 ```bash
 # On droplet, check service status
-systemctl status opencouncil-tasks-preview@4123  # For PR #123
+systemctl status opencouncil-tasks-preview@40123  # For PR #123
 
 # Check logs
-journalctl -u opencouncil-tasks-preview@4123 -n 50
+journalctl -u opencouncil-tasks-preview@40123 -n 50
 
 # Check Caddy config exists
 cat /etc/caddy/conf.d/tasks-pr-123.conf
@@ -393,10 +393,10 @@ systemctl status caddy
 
 ```bash
 # Test locally on droplet
-curl http://localhost:4123/health
+curl http://localhost:40123/health
 
 # Check environment variables are loaded
-systemctl show opencouncil-tasks-preview@4123 --property=Environment
+systemctl show opencouncil-tasks-preview@40123 --property=Environment
 ```
 
 ### Build not found on Cachix
@@ -432,7 +432,7 @@ sudo opencouncil-tasks-preview-create <PR_NUM> <NIX_STORE_PATH>
 sudo opencouncil-tasks-preview-destroy <PR_NUM>
 
 # Check specific service
-systemctl status opencouncil-tasks-preview@4123  # For PR #123
+systemctl status opencouncil-tasks-preview@40123  # For PR #123
 ```
 
 ---
@@ -441,4 +441,4 @@ systemctl status opencouncil-tasks-preview@4123  # For PR #123
 
 To avoid conflicts:
 - **opencouncil** (main app): base port 3000 (PR #N → port 3000+N)
-- **opencouncil-tasks**: base port 4000 (PR #N → port 4000+N)
+- **opencouncil-tasks**: base port 40000 (PR #N → port 40000+N)

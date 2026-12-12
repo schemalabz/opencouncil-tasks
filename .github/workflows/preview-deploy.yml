@@ -173,9 +173,7 @@ jobs:
           set -euo pipefail
 
           PR_NUM="${{ github.event.pull_request.number }}"
-          PORT=$((4000 + PR_NUM))
-
-          echo "Deploying preview for PR #$PR_NUM on port $PORT"
+          echo "Deploying preview for PR #$PR_NUM"
 
           # Setup SSH
           mkdir -p ~/.ssh
@@ -193,7 +191,6 @@ jobs:
           echo "### Preview Deployed" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "Preview URL: https://pr-$PR_NUM.$TASKS_PREVIEW_DOMAIN" >> $GITHUB_STEP_SUMMARY
-          echo "Port: $PORT" >> $GITHUB_STEP_SUMMARY
 
       - name: Health check
         id: health-check
