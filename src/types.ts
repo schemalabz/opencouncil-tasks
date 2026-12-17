@@ -86,6 +86,7 @@ export interface TranscribeRequest extends TaskRequest {
     voiceprints?: Voiceprint[];
     /** Trade output quality for a sooner transcript: the video keeps its original loudness. */
     fast?: boolean;
+    skipMux?: boolean;
 }
 
 export type TranscriptWithUtteranceDrifts = Transcript & {
@@ -108,8 +109,8 @@ export type TranscriptWithSpeakerIdentification = TranscriptWithUtteranceDrifts 
 export interface TranscribeResult {
     videoUrl: string;
     audioUrl: string;
-    muxPlaybackId: string;
-    muxAssetId: string;
+    muxPlaybackId: string | null;
+    muxAssetId: string | null;
     transcript: TranscriptWithSpeakerIdentification;
     /** What the requested media URL turned out to be. */
     source: MediaSourceInfo;

@@ -613,7 +613,7 @@ program
                 ['has transcript',  result.transcript != null],
                 ['has utterances',  Array.isArray(result.transcript?.transcription?.utterances) && result.transcript.transcription.utterances.length > 0],
                 ['has speakers',    Array.isArray(result.transcript?.transcription?.speakers)],
-                ['uses real Mux',   usingRealMux ? !result.muxPlaybackId.startsWith('MOCK') : result.muxPlaybackId.startsWith('MOCK')],
+                ['uses real Mux',   !!result.muxPlaybackId && result.muxPlaybackId.startsWith('MOCK') !== usingRealMux],
             ];
 
             let allPassed = true;
