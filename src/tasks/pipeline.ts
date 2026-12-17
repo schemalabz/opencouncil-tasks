@@ -68,7 +68,7 @@ export function createPipeline(deps: PipelineDeps): Task<Omit<TranscribeRequest,
         // Suppress unhandled rejection since we handle errors when we await later.
         const muxPromise = combinedVideoUploadPromise.then(async (urls) => {
             if (urls.length !== 1) throw new Error("Expected a single video URL");
-            return deps.createMuxAsset(urls[0]);
+            return request.skipMux === true ? null : deps.createMuxAsset(urls[0]);
         });
         muxPromise.catch(() => {});
 
@@ -126,8 +126,8 @@ export function createPipeline(deps: PipelineDeps): Task<Omit<TranscribeRequest,
             return {
                 videoUrl,
                 audioUrl,
-                muxPlaybackId: muxResult.playbackId,
-                muxAssetId: muxResult.assetId,
+                muxPlaybackId: muxResult?.playbackId ?? null,
+                muxAssetId: muxResult?.assetId ?? null,
                 transcript: diarizedTranscript,
                 source,
             };
@@ -135,8 +135,10 @@ export function createPipeline(deps: PipelineDeps): Task<Omit<TranscribeRequest,
             // Clean up the Mux asset if the pipeline fails — don't leave orphaned assets
             try {
                 const muxResult = await muxPromise;
-                console.warn(`Pipeline failed, deleting Mux asset ${muxResult.assetId}`);
-                await deps.deleteMuxAsset(muxResult.assetId);
+                if (muxResult) {
+                    console.warn(`Pipeline failed, deleting Mux asset ${muxResult.assetId}`);
+                    await deps.deleteMuxAsset(muxResult.assetId);
+                }
             } catch {
                 // Mux creation itself may have failed, or deletion failed — nothing to clean up
             }
