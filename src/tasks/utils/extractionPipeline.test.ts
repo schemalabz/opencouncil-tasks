@@ -222,6 +222,7 @@ describe('extractDecisionsFromPdfs — warning propagation', () => {
         expect(mockLlmMatchMembers).toHaveBeenCalledWith(
             ['Unknown Name'],
             people,
+            undefined,
         );
     });
 

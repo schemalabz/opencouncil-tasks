@@ -155,6 +155,7 @@ export const decisionsMatching: Suite<MatchingInput, MatchingOutput> = {
             inMeeting: partition.inMeeting.map(r => r.decision),
             fallback: partition.fallback.map(r => r.decision),
             diavgeiaUid: c.input.diavgeiaUid,
+            authorityType: c.input.authorityType,
             log: quiet,
         });
         return {

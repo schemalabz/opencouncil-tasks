@@ -11,6 +11,7 @@ import type { ResolverOutput } from './utils/resolverMatchDecisions.js';
 import { detectProtocolPattern, findGaps, reconstructProtocolNumber } from './utils/protocolGapFill.js';
 import { createScopedLogger } from './utils/scopedLogger.js';
 import { readDecisionDocument } from './utils/readDecisionDocument.js';
+import { authorityTerms, type AuthorityType } from '../lib/authority.js';
 import { partitionReadDecisions, type ReadDecision } from './utils/decisionPartition.js';
 import { normalizeAda } from './utils/ada.js';
 import { errorMessage } from '../lib/errorMessage.js';
@@ -18,8 +19,8 @@ import { errorMessage } from '../lib/errorMessage.js';
 const client = new Diavgeia();
 
 /** The system prompt of the resolver that assigns the window's decisions to the subjects of a meeting. */
-export function resolverSystemPrompt(): string {
-    return `You are matching Greek municipal council agenda subjects to their corresponding decisions published on the Diavgeia transparency portal.
+export function resolverSystemPrompt(authorityType?: AuthorityType): string {
+    return `You are matching Greek ${authorityTerms(authorityType).en.adjective} council agenda subjects to their corresponding decisions published on the Diavgeia transparency portal.
 
 You will receive:
 1. A list of SUBJECTS (agenda items) to match
@@ -58,14 +59,15 @@ Return structured JSON with matches and unmatched subjects.`;
 }
 
 /** The system prompt of the second resolver pass, over the decisions that fill gaps of the protocol chain. */
-export function gapResolverSystemPrompt(): string {
-    return `You are matching unmatched Greek municipal council agenda subjects to GAP CANDIDATE decisions \u2014 decisions whose protocol numbers fill gaps in a confirmed sequential chain from this meeting.
+export function gapResolverSystemPrompt(authorityType?: AuthorityType): string {
+    const { adjective } = authorityTerms(authorityType).en;
+    return `You are matching unmatched Greek ${adjective} council agenda subjects to GAP CANDIDATE decisions \u2014 decisions whose protocol numbers fill gaps in a confirmed sequential chain from this meeting.
 
 CRITICAL CONTEXT: These gap candidates are CONFIRMED to belong to this meeting session by their protocol number position. The structural evidence (protocol number in the sequence) is very strong. You should match aggressively.
 
 RULES:
 - Gap candidates belong to this meeting \u2014 the protocol chain proves it. The only question is WHICH subject they correspond to.
-- Greek municipal decision titles are often generic administrative language (e.g., "Approval for organizing artistic event (concert)") that doesn't name the specific event. This is normal \u2014 match by topic category (concert\u2192concert, workshop\u2192workshop, theater\u2192theater).
+- Greek ${adjective} decision titles are often generic administrative language (e.g., "Approval for organizing artistic event (concert)") that doesn't name the specific event. This is normal \u2014 match by topic category (concert\u2192concert, workshop\u2192workshop, theater\u2192theater).
 - Use elimination reasoning: if there are 2 gap candidates about concerts and 2 unmatched concert subjects, assign them. Don't leave them unmatched just because the title doesn't name the artist.
 - Each decision can be assigned to at most one subject (1:1 mapping).
 - Only leave a subject unmatched if no gap candidate is even in the same topic area (e.g., a concert subject and all gap candidates are about budget/administration).
@@ -211,6 +213,8 @@ export interface ResolveInput {
     /** Unread/unreadable window candidates — the legacy similarity pool. */
     fallback: Decision[];
     diavgeiaUid: string;
+    /** The kind of the authority; a municipality when absent. */
+    authorityType?: AuthorityType;
     log: (...args: unknown[]) => void;
     onProgress?: (status: string, percent: number) => void;
 }
@@ -326,7 +330,7 @@ export async function resolveMeetingDecisions(input: ResolveInput): Promise<Reso
     const { result: resolverOutput, usage: resolverUsage } = await aiChat<ResolverOutput>({
         model: RESOLVER_MODEL,
         label: "decision-resolver",
-        systemPrompt: resolverSystemPrompt(),
+        systemPrompt: resolverSystemPrompt(input.authorityType),
         userPrompt: resolverPrompt,
         outputFormat: {
             type: 'json_schema',
@@ -420,7 +424,7 @@ ${gapCandidateLines}`;
             const { result: gapResolverOutput, usage: gapResolverUsage } = await aiChat<ResolverOutput>({
                 model: RESOLVER_MODEL,
                 label: "protocol-gap-resolver",
-                systemPrompt: gapResolverSystemPrompt(),
+                systemPrompt: gapResolverSystemPrompt(input.authorityType),
                 userPrompt: gapResolverPrompt,
                 outputFormat: {
                     type: 'json_schema',
@@ -470,7 +474,7 @@ ${gapCandidateLines}`;
 }
 
 /** The fields of a poll request that define a meeting's decision window. */
-export type WindowRequest = Pick<PollDecisionsRequest, 'meetingDate' | 'diavgeiaUid' | 'diavgeiaUnitIds' | 'administrativeBodyName' | 'window' | 'knownDecisions' | 'lookupAdas'>;
+export type WindowRequest = Pick<PollDecisionsRequest, 'meetingDate' | 'diavgeiaUid' | 'diavgeiaUnitIds' | 'administrativeBodyName' | 'window' | 'knownDecisions' | 'lookupAdas' | 'authorityType'>;
 
 export interface MeetingCandidates {
     /** Every decision fetched: the window's, the typed ΑΔΑ values', and this meeting's own outside the window. */
@@ -616,7 +620,7 @@ export async function gatherMeetingCandidates(
                 continue;
             }
             try {
-                const { result } = await readDecisionDocument(decisionPdfUrl(d));
+                const { result } = await readDecisionDocument(decisionPdfUrl(d), { authorityType: request.authorityType });
                 reads[i] = {
                     decision: d,
                     reading: result,
@@ -668,6 +672,7 @@ export const pollDecisions: Task<PollDecisionsRequest, PollDecisionsResult> = as
         inMeeting: partition.inMeeting.map(r => r.decision),
         fallback: partition.fallback.map(r => r.decision),
         diavgeiaUid: request.diavgeiaUid,
+        authorityType: request.authorityType,
         log,
         onProgress,
     });
@@ -765,6 +770,7 @@ export const pollDecisions: Task<PollDecisionsRequest, PollDecisionsResult> = as
             request.mayorId,
             request.forceExtract,
             request.conventionsText ?? null,
+            request.authorityType,
         );
         totalUsage = addUsage(totalUsage, pipelineResult.usage);
 

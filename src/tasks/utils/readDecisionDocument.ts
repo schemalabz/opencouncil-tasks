@@ -3,6 +3,7 @@ import { PDFDocument } from 'pdf-lib';
 import { aiChat, ResultWithUsage, NO_USAGE, addUsage, HAIKU_MODEL } from '../../lib/ai.js';
 import { downloadPdfAsBuffer, extractPdfPages } from './decisionPdfExtraction.js';
 import { withoutCacheReads } from '../../lib/llm/callPolicy.js';
+import { DEFAULT_AUTHORITY_TYPE, type AuthorityType } from '../../lib/authority.js';
 
 /**
  * Read a decision document's own statement of which session produced it.
@@ -49,15 +50,30 @@ const READING_SCHEMA = {
     additionalProperties: false,
 };
 
-/** The system prompt of the reader of a document's own statement of its session. */
-export function readingSystemPrompt(): string {
-    return `You read the opening page(s) of Greek municipal decision documents (ΑΠΟΣΠΑΣΜΑ ΠΡΑΚΤΙΚΟΥ / ΑΠΟΦΑΣΗ / ΠΡΑΞΗ). Extract what the document states about itself:
+/** The words of the reading prompt that name the kind of the authority: its documents, the act of its head, its bodies. */
+const READING_WORDS: Record<AuthorityType, { documents: string; headAct: string; bodyExamples: string }> = {
+    municipality: {
+        documents: 'Greek municipal decision documents',
+        headAct: 'a mayoral act (ΑΠΟΦΑΣΗ ΔΗΜΑΡΧΟΥ)',
+        bodyExamples: '"ΔΗΜΟΤΙΚΟ ΣΥΜΒΟΥΛΙΟ", "ΔΗΜΟΤΙΚΗ ΕΠΙΤΡΟΠΗ", "ΟΙΚΟΝΟΜΙΚΗ ΕΠΙΤΡΟΠΗ", "5η Δημοτική Κοινότητα", "ΕΠΙΤΡΟΠΗ ΠΟΙΟΤΗΤΑΣ ΖΩΗΣ"',
+    },
+    region: {
+        documents: 'Greek regional decision documents',
+        headAct: 'an act of the regional governor (ΑΠΟΦΑΣΗ ΠΕΡΙΦΕΡΕΙΑΡΧΗ)',
+        bodyExamples: '"ΠΕΡΙΦΕΡΕΙΑΚΟ ΣΥΜΒΟΥΛΙΟ", "ΠΕΡΙΦΕΡΕΙΑΚΗ ΕΠΙΤΡΟΠΗ", "ΟΙΚΟΝΟΜΙΚΗ ΕΠΙΤΡΟΠΗ", "ΕΠΙΤΡΟΠΗ ΠΕΡΙΒΑΛΛΟΝΤΟΣ ΚΑΙ ΑΝΑΠΤΥΞΗΣ"',
+    },
+};
 
-1. **notADecision** — true when the document is NOT a decision of a deliberative session: an agenda (ΗΜΕΡΗΣΙΑ ΔΙΑΤΑΞΗ), an invitation (ΠΡΟΣΚΛΗΣΗ), a mayoral act (ΑΠΟΦΑΣΗ ΔΗΜΑΡΧΟΥ), a declaratory act (ΔΙΑΠΙΣΤΩΤΙΚΗ ΠΡΑΞΗ), or any other administrative document. When true, every other field is null.
+/** The system prompt of the reader of a document's own statement of its session. */
+export function readingSystemPrompt(authorityType: AuthorityType = DEFAULT_AUTHORITY_TYPE): string {
+    const words = READING_WORDS[authorityType];
+    return `You read the opening page(s) of ${words.documents} (ΑΠΟΣΠΑΣΜΑ ΠΡΑΚΤΙΚΟΥ / ΑΠΟΦΑΣΗ / ΠΡΑΞΗ). Extract what the document states about itself:
+
+1. **notADecision** — true when the document is NOT a decision of a deliberative session: an agenda (ΗΜΕΡΗΣΙΑ ΔΙΑΤΑΞΗ), an invitation (ΠΡΟΣΚΛΗΣΗ), ${words.headAct}, a declaratory act (ΔΙΑΠΙΣΤΩΤΙΚΗ ΠΡΑΞΗ), or any other administrative document. When true, every other field is null.
 2. **meetingDate** — the date of the session (συνεδρίαση) that PRODUCED this decision, as stated in the header or preamble (e.g. "συνήλθε ... σήμερα την 2α Ιουνίου 2026", "Στα Χανιά, σήμερα την ...", "της 27ης/29-7-2026 Συνεδρίασης", "στις 15 Ιανουαρίου 2024"). Return it as YYYY-MM-DD.
    CRITICAL: the decision body mentions other dates — of laws, contracts, referenced decisions (e.g. "εγκρίνει την 12 Μαρτίου 2019 σύμβαση"). Those are NOT the session date. The document's own issue date is also NOT the session date: the letterhead date, the protocol date (Αρίθμ. Πρωτ.), the "Ημερομηνία έκδοσης", and the digital-signature date all record when the document was issued or published, days after the session. Only return the date the session itself convened. If the session date is not stated, or you cannot tell which date is the session date, return null.
 3. **decisionNumber** — the decision's own number, without its label. Labels vary: Αρ. Απόφασης, ΑΡΙΘΜ. ΑΠΟΦ, ΑΡΙΘΜΟΣ ΑΠΟΦΑΣΗΣ, Α.Δ.Σ., ΑΠΟΦΑΣΗ ΑΡΙΘ., and the ΠΡΑΞΗ family (ΠΡΑΞΗ 1487, ΑΡΙΘΜΟΣ ΠΡΑΞΗΣ, "Η με αριθμό 1487/2026 Πράξη", "Πράξη με αριθμό 93"). Examples: "ΑΡΙΘΜ. ΑΠΟΦ: 123 / 2024" → "123/2024", "Αρ. Απόφασης:206" → "206", "ΠΡΑΞΗ 1487" → "1487". This is NOT the protocol number (ΑΡΙΘΜ. ΠΡΩΤ / Αρ. Πρωτ. / αριθμό πρωτοκόλλου) — never return the protocol number. Null if absent.
-4. **body** — the deliberative body that held the session, verbatim as the document names it (e.g. "ΔΗΜΟΤΙΚΟ ΣΥΜΒΟΥΛΙΟ", "ΔΗΜΟΤΙΚΗ ΕΠΙΤΡΟΠΗ", "ΟΙΚΟΝΟΜΙΚΗ ΕΠΙΤΡΟΠΗ", "5η Δημοτική Κοινότητα", "ΕΠΙΤΡΟΠΗ ΠΟΙΟΤΗΤΑΣ ΖΩΗΣ"). Null when no body is named.
+4. **body** — the deliberative body that held the session, verbatim as the document names it (e.g. ${words.bodyExamples}). Null when no body is named.
 
 The document may be a scanned image — read it visually. Labels may use Latin lookalike characters (APIΘM. AΠOΦ). Return null for any field you cannot determine with confidence: a null is recoverable, a wrong value is not.`;
 }
@@ -102,9 +118,9 @@ export function normalizeReading(raw: {
 
 export async function readDecisionDocument(
     pdfUrl: string,
-    opts?: { skipCache?: boolean },
+    opts?: { skipCache?: boolean; authorityType?: AuthorityType },
 ): Promise<ResultWithUsage<DecisionReading> & { fromCache: boolean }> {
-    if (opts?.skipCache) return withoutCacheReads(() => readDecisionDocument(pdfUrl));
+    if (opts?.skipCache) return withoutCacheReads(() => readDecisionDocument(pdfUrl, { authorityType: opts.authorityType }));
 
     const pdfBuffer = await downloadPdfAsBuffer(pdfUrl);
     const srcDoc = await PDFDocument.load(pdfBuffer);
@@ -123,7 +139,7 @@ export async function readDecisionDocument(
             body: string | null;
             notADecision: boolean;
         }>({
-            systemPrompt: readingSystemPrompt(),
+            systemPrompt: readingSystemPrompt(opts?.authorityType),
             userPrompt: 'Extract what this document states about itself.',
             documentBase64: base64,
             outputFormat: { type: 'json_schema', schema: READING_SCHEMA },

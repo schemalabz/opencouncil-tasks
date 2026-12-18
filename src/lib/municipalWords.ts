@@ -8,12 +8,13 @@ const MUNICIPAL_WORDS = /(?<!\p{L})δ[ηή]μ(ος|ου|ο|οι|ων|ους)(?!\
 
 /**
  * The text that stays municipal on purpose (schemalabz/opencouncil-tasks#124):
- * - `municipality`, the name of a field that opencouncil reads;
+ * - `municipality` and `mayorPresent`, the names of fields that opencouncil reads;
  * - «δημοτικά σχολεία», which are primary schools.
  */
 export function municipalWordsIn(prompt: string): string[] {
     const checked = prompt
         .replace(/^municipality:/gm, "")
+        .replace(/\bmayorPresent\b/g, "")
         .replace(/δημοτικά σχολεία/g, "");
     return [...checked.matchAll(MUNICIPAL_WORDS)].map(match => checked.slice(Math.max(0, match.index - 40), match.index + 40));
 }
