@@ -49,7 +49,9 @@ const READING_SCHEMA = {
     additionalProperties: false,
 };
 
-const READING_SYSTEM_PROMPT = `You read the opening page(s) of Greek municipal decision documents (ΑΠΟΣΠΑΣΜΑ ΠΡΑΚΤΙΚΟΥ / ΑΠΟΦΑΣΗ / ΠΡΑΞΗ). Extract what the document states about itself:
+/** The system prompt of the reader of a document's own statement of its session. */
+export function readingSystemPrompt(): string {
+    return `You read the opening page(s) of Greek municipal decision documents (ΑΠΟΣΠΑΣΜΑ ΠΡΑΚΤΙΚΟΥ / ΑΠΟΦΑΣΗ / ΠΡΑΞΗ). Extract what the document states about itself:
 
 1. **notADecision** — true when the document is NOT a decision of a deliberative session: an agenda (ΗΜΕΡΗΣΙΑ ΔΙΑΤΑΞΗ), an invitation (ΠΡΟΣΚΛΗΣΗ), a mayoral act (ΑΠΟΦΑΣΗ ΔΗΜΑΡΧΟΥ), a declaratory act (ΔΙΑΠΙΣΤΩΤΙΚΗ ΠΡΑΞΗ), or any other administrative document. When true, every other field is null.
 2. **meetingDate** — the date of the session (συνεδρίαση) that PRODUCED this decision, as stated in the header or preamble (e.g. "συνήλθε ... σήμερα την 2α Ιουνίου 2026", "Στα Χανιά, σήμερα την ...", "της 27ης/29-7-2026 Συνεδρίασης", "στις 15 Ιανουαρίου 2024"). Return it as YYYY-MM-DD.
@@ -58,6 +60,7 @@ const READING_SYSTEM_PROMPT = `You read the opening page(s) of Greek municipal d
 4. **body** — the deliberative body that held the session, verbatim as the document names it (e.g. "ΔΗΜΟΤΙΚΟ ΣΥΜΒΟΥΛΙΟ", "ΔΗΜΟΤΙΚΗ ΕΠΙΤΡΟΠΗ", "ΟΙΚΟΝΟΜΙΚΗ ΕΠΙΤΡΟΠΗ", "5η Δημοτική Κοινότητα", "ΕΠΙΤΡΟΠΗ ΠΟΙΟΤΗΤΑΣ ΖΩΗΣ"). Null when no body is named.
 
 The document may be a scanned image — read it visually. Labels may use Latin lookalike characters (APIΘM. AΠOΦ). Return null for any field you cannot determine with confidence: a null is recoverable, a wrong value is not.`;
+}
 
 function nullIfBlank(v: string | null | undefined): string | null {
     const t = (v ?? '').trim();
@@ -120,7 +123,7 @@ export async function readDecisionDocument(
             body: string | null;
             notADecision: boolean;
         }>({
-            systemPrompt: READING_SYSTEM_PROMPT,
+            systemPrompt: readingSystemPrompt(),
             userPrompt: 'Extract what this document states about itself.',
             documentBase64: base64,
             outputFormat: { type: 'json_schema', schema: READING_SCHEMA },
