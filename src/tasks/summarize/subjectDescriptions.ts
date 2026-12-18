@@ -1,4 +1,4 @@
-import { CityLanguage, DiscussionStatus, RosterPerson } from "../../types.js";
+import { AuthorityType, CityLanguage, DiscussionStatus, RosterPerson } from "../../types.js";
 import { aiChat, addUsage, NO_USAGE, type UsageStats } from "../../lib/ai.js";
 import { batchFirstEnabled } from "../../lib/taskControl.js";
 import { getSubjectDescriptionSystemPrompt } from "./prompts.js";
@@ -126,7 +126,8 @@ export async function writeSubjectDescription(
     discussion: ExtractedUtterances['allSubjectUtterances'],
     facts: SubjectFacts,
     administrativeBodyName?: string,
-    cityLanguage?: CityLanguage
+    cityLanguage?: CityLanguage,
+    authorityType?: AuthorityType
 ): Promise<{ written: WrittenSubject } & UsageStats> {
     const userPrompt = describeSubjectPrompt(subject, discussion, facts);
     const result = await aiChat<WrittenSubject>({
@@ -135,7 +136,7 @@ export async function writeSubjectDescription(
         // A description is a few hundred tokens; the room is for a model that reasons before it answers.
         maxTokens: 8000,
         label: `subject-description:${subject.name.slice(0, 40)}`,
-        systemPrompt: getSubjectDescriptionSystemPrompt(administrativeBodyName, cityLanguage),
+        systemPrompt: getSubjectDescriptionSystemPrompt(administrativeBodyName, cityLanguage, authorityType),
         userPrompt,
         outputFormat: {
             type: "json_schema",
@@ -170,7 +171,8 @@ export async function writeSubjectDescriptions(
     people: ReadonlyMap<string, RosterPerson>,
     agendaTexts: ReadonlyMap<string, string>,
     administrativeBodyName?: string,
-    cityLanguage?: CityLanguage
+    cityLanguage?: CityLanguage,
+    authorityType?: AuthorityType
 ): Promise<{ written: Map<string, WrittenSubject> } & UsageStats> {
     const written = new Map<string, WrittenSubject>();
     let usage = NO_USAGE;
@@ -182,7 +184,7 @@ export async function writeSubjectDescriptions(
         if (allSubjectUtterances.length === 0) return;
         try {
             const facts = { ...subjectFacts(subject, subjects, allSubjectUtterances, transcript, people), agendaText: agendaTextFor(subject, agendaTexts) };
-            const result = await writeSubjectDescription(subject, allSubjectUtterances, facts, administrativeBodyName, cityLanguage);
+            const result = await writeSubjectDescription(subject, allSubjectUtterances, facts, administrativeBodyName, cityLanguage, authorityType);
             if (result.written.description) written.set(subject.id, result.written);
             usage = addUsage(usage, result.usage);
             resolvedModel ??= result.resolvedModel;
