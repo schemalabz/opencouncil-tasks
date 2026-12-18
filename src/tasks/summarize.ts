@@ -145,7 +145,8 @@ export const summarize: Task<SummarizeRequest, SummarizeResult> = async (request
         new Map((request.people ?? []).map(p => [idCompressor.addLongId(p.id), p])),
         new Map(compressedRequest.existingSubjects.filter(s => s.description).map(s => [s.id, s.description])),
         request.administrativeBodyName,
-        request.cityLanguage
+        request.cityLanguage,
+        request.authorityType
     ));
 
     // Phase 3: Enrichment (geocode, context, final summary, importance)

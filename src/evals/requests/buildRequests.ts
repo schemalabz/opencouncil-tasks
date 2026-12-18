@@ -435,6 +435,7 @@ export function buildPollDecisionsRequest(data: PublicMeetingPayload, glossary: 
         administrativeBodyName: body?.name ?? null,
         conventionsText: conventionsText ?? undefined,
         extract: conventionsText !== null,
+        authorityType: data.city.authorityType,
         mayorId: mayor?.id,
         people: people.map(p => ({ id: p.id, name: p.name })),
         window: { fromDate: localDate(meetingDate), toDate: localDate(new Date(meetingDate.getTime() + DEFAULT_WINDOW_DAYS * 86_400_000)) },

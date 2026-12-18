@@ -9,6 +9,7 @@ import path from 'path';
 import { sameDecisionNumber } from './decisionNumberCompare.js';
 import type { DecisionWarning } from './decisionValidation.js';
 import { assertFetchableUrl } from '../../lib/fetchableUrl.js';
+import { authorityTerms, DEFAULT_AUTHORITY_TYPE, type AuthorityType } from '../../lib/authority.js';
 
 // --- PDF download ---
 
@@ -272,40 +273,113 @@ export interface RawExtractedDecision {
 
 // --- PDF parsing with Claude ---
 
-const EXTRACTION_SYSTEM_PROMPT = `You are a document parser for Greek municipal council decision PDFs (Αποφάσεις Δημοτικού Συμβουλίου).
+/**
+ * The words of the extraction prompts that name the kind of the authority: its documents, the
+ * headings its decisions print, and its head. The field `mayorPresent` keeps its name for every
+ * kind: opencouncil reads it, and for a region it is the presence of the regional governor.
+ */
+const EXTRACTION_WORDS: Record<AuthorityType, {
+    documents: string;
+    composition: string;
+    otherBody: string;
+    excerptStart: string;
+    decides: string;
+    councillors: string;
+    head: string;
+    headWithTitle: string;
+    headTitle: string;
+    headArrival: string;
+    presidedExamples: string;
+    deputyStandIn: string;
+    headIs: string;
+    /** How the document says the head was there: the cues of item 13. */
+    headPresence: string;
+    /** How the document records a split vote: the cues of item 9 beyond the shared ones. */
+    groupVotes: string;
+    /** A decision named by its number, as the minutes refer to it. */
+    decisionRef: string;
+    laterDecisionRef: string;
+    decisionRange: string;
+}> = {
+    municipality: {
+        documents: 'Greek municipal council decision PDFs (Αποφάσεις Δημοτικού Συμβουλίου)',
+        composition: 'ΣΥΝΘΕΣΗ ΔΗΜΟΤΙΚΟΥ ΣΥΜΒΟΥΛΙΟΥ',
+        otherBody: 'η Δημοτική Επιτροπή',
+        excerptStart: 'ΤΟ Δ.Σ αφού έλαβε υπόψη',
+        decides: 'Το Δημοτικό Συμβούλιο … αποφασίζει ομόφωνα',
+        councillors: 'Δημοτικοί Σύμβουλοι',
+        head: 'mayor',
+        headWithTitle: 'the city mayor (Δήμαρχος/Δήμαρχο)',
+        headTitle: 'Δήμαρχος',
+        headArrival: 'Η Δήμαρχος … προσήλθε στη λήξη της συζήτησης του 8ου θέματος',
+        presidedExamples: '«ο Αντιπρόεδρος κ. Χ, ο οποίος προήδρευσε λόγω της απουσίας της Δημάρχου», «προεδρεύοντος του Αντιδημάρχου κ. Χ»',
+        deputyStandIn: '«του Δημάρχου απουσιάζοντος και αναπληρούμενου από τον Αντιδήμαρχο κ. Χ»',
+        headIs: 'The city mayor is: ',
+        headPresence: 'This is usually stated in a narrative paragraph separate from the council member attendance list. Look for phrases like "Ο/Η Δήμαρχος ... προσκλήθηκε νομίμως και παρέστη" or "Ο/Η Δήμαρχος ... παρών/παρούσα" (present), or "Ο/Η Δήμαρχος ... δεν ήταν παρών/παρούσα" or "απουσίαζε" (absent).',
+        groupVotes: '',
+        decisionRef: '286 ΑΚΣ',
+        laterDecisionRef: '230 ΑΚΣ',
+        decisionRange: '31 – 40 ΑΔΣ',
+    },
+    region: {
+        documents: 'Greek regional council decision PDFs (Αποφάσεις Περιφερειακού Συμβουλίου)',
+        composition: 'ΣΥΝΘΕΣΗ ΠΕΡΙΦΕΡΕΙΑΚΟΥ ΣΥΜΒΟΥΛΙΟΥ',
+        otherBody: 'η Περιφερειακή Επιτροπή',
+        excerptStart: 'ΤΟ Π.Σ. αφού έλαβε υπόψη',
+        decides: 'Το Περιφερειακό Συμβούλιο … αποφασίζει ομόφωνα',
+        councillors: 'Περιφερειακοί Σύμβουλοι',
+        head: 'regional governor',
+        headWithTitle: 'the regional governor (Περιφερειάρχης/Περιφερειάρχη)',
+        headTitle: 'Περιφερειάρχης',
+        headArrival: 'Ο Περιφερειάρχης … προσήλθε στη λήξη της συζήτησης του 8ου θέματος',
+        presidedExamples: '«ο Αντιπρόεδρος κ. Χ, ο οποίος προήδρευσε λόγω της απουσίας του Περιφερειάρχη», «προεδρεύοντος του Αντιπεριφερειάρχη κ. Χ»',
+        deputyStandIn: '«του Περιφερειάρχη απουσιάζοντος και αναπληρούμενου από τον Αντιπεριφερειάρχη κ. Χ»',
+        headIs: 'The regional governor (Περιφερειάρχης) is: ',
+        headPresence: 'A regional council extract usually prints the governor as the first line of the list of those present («Στη συνεδρίαση παραβρέθηκαν οι: Ι. ΑΛΕΞΑΝΔΡΟΣ ΚΑΧΡΙΜΑΝΗΣ, Περιφερειάρχης Ηπείρου», «ΠΑΡΟΝΤΕΣ: Ο Περιφερειάρχης ΑΜΘ κ. Χ»), before the deputy governors (Αντιπεριφερειάρχες), the officers of the council and the councillors. That line means present, and it is the rawText. The governor is not a council member: never copy that line into presentMembers or compositionMembers. An «Αναπληρώτρια Περιφερειάρχης» or an «Αντιπεριφερειάρχης» is not the governor. A sentence can say it instead («Ο Περιφερειάρχης … παρέστη», «απουσίαζε ο Περιφερειάρχης»).',
+        groupVotes: ' A regional council often records a split vote by group (παράταξη) rather than by person: «Μειοψηφεί η παράταξη «Χ»», «η παράταξη «Χ» ψήφισε λευκό», «κατά ψήφισαν οι σύμβουλοι της παράταξης «Χ»». When the page names the group and not its members, give that vote to every member the ΠΑΡΟΝΤΕΣ list prints under that group (the roll call groups the councillors by παράταξη), leaving out anyone the page lists as absent or departed; when the roll call does not group them, add no entry for that group. A group that «ψηφίζει παρών – λευκό» is ABSTAIN.',
+        decisionRef: '286η απόφαση',
+        laterDecisionRef: '230ή απόφαση',
+        decisionRange: '31 – 40 αποφάσεις',
+    },
+};
+
+/** The system prompt of the extraction of a decision document, whole or in part. */
+export function extractionSystemPrompt(authorityType: AuthorityType = DEFAULT_AUTHORITY_TYPE): string {
+    const w = EXTRACTION_WORDS[authorityType];
+    return `You are a document parser for ${w.documents}.
 
 Extract the following information from the PDF:
 
-**Which «ΑΠΟΦΑΣΙΖΕΙ» is this decision.** A page can print «ΑΠΟΦΑΣΙΖΕΙ» (or «Αποφασίζει») more than once. Before an out-of-agenda subject, the body first votes to discuss it as urgent: «Εγκρίνει τη συζήτηση του θέματος … λόγω της κατεπείγουσας φύσης του» / «λόγω του κατεπείγοντος». That vote only admits the subject to the session; it is not this decision. A page can also quote the decision of another body («η Δημοτική Επιτροπή … Αποφασίζει Ομόφωνα Με επτά (7) θετικές ψήφους … Παραπέμπει το θέμα»), which is not this decision either. This decision is the «ΑΠΟΦΑΣΙΖΕΙ» of this body that decides the subject itself, after the subject is introduced («εισηγήθηκε το 1ο θέμα εκτός της ημερήσιας διάταξης»); its vote lists and «Η απόφαση αυτή πήρε / έλαβε τον αριθμό …» follow it. Take decisionExcerpt, decisionNumber, voteResult, voteTally and voteDetails from that one only.
+**Which «ΑΠΟΦΑΣΙΖΕΙ» is this decision.** A page can print «ΑΠΟΦΑΣΙΖΕΙ» (or «Αποφασίζει») more than once. Before an out-of-agenda subject, the body first votes to discuss it as urgent: «Εγκρίνει τη συζήτηση του θέματος … λόγω της κατεπείγουσας φύσης του» / «λόγω του κατεπείγοντος». That vote only admits the subject to the session; it is not this decision. A page can also quote the decision of another body («${w.otherBody} … Αποφασίζει Ομόφωνα Με επτά (7) θετικές ψήφους … Παραπέμπει το θέμα»), which is not this decision either. This decision is the «ΑΠΟΦΑΣΙΖΕΙ» of this body that decides the subject itself, after the subject is introduced («εισηγήθηκε το 1ο θέμα εκτός της ημερήσιας διάταξης»); its vote lists and «Η απόφαση αυτή πήρε / έλαβε τον αριθμό …» follow it. Take decisionExcerpt, decisionNumber, voteResult, voteTally and voteDetails from that one only.
 
 1. **attendanceFormat**: How attendance is structured in this PDF. One of:
-   - "composition_and_absent" — The PDF has a "ΣΥΝΘΕΣΗ ΔΗΜΟΤΙΚΟΥ ΣΥΜΒΟΥΛΙΟΥ" section listing ALL council members, followed by a separate "απουσίαζαν" / "ΑΠΟΝΤΕΣ" section listing absent members.
+   - "composition_and_absent" — The PDF has a "${w.composition}" section listing ALL council members, followed by a separate "απουσίαζαν" / "ΑΠΟΝΤΕΣ" section listing absent members.
    - "explicit_present_absent" — The PDF has separate "Παρόντες" / "ΠΑΡΟΝΤΕΣ" and "Απόντες" / "ΑΠΟΝΤΕΣ" lists, OR a sentence naming who was present ("Παρόντες κατά την έναρξη της συνεδρίασης ήταν …"). A sentence that names the present members wins over any roster printed above it: use "explicit_present_absent" and copy exactly the names it gives.
    A committee roster split into "ΤΑΚΤΙΚΑ" and "ΑΝΑΠΛΗΡΩΜΑΤΙΚΑ" (regular and substitute members) is NOT an attendance list: substitutes are present only when the document names them as present (e.g. "ΠΟΛΙΤΗΣ ΘΩΜΑΣ (αναπλ. μέλος)"). Never count the ΑΝΑΠΛΗΡΩΜΑΤΙΚΑ list into compositionMembers.
-2. **compositionMembers**: When attendanceFormat is "composition_and_absent", extract ALL names from the ΣΥΝΘΕΣΗ ΔΗΜΟΤΙΚΟΥ ΣΥΜΒΟΥΛΙΟΥ section — this is the complete council membership. Set to null when attendanceFormat is "explicit_present_absent".
+2. **compositionMembers**: When attendanceFormat is "composition_and_absent", extract ALL names from the ${w.composition} section — this is the complete council membership. Set to null when attendanceFormat is "explicit_present_absent".
 3. **presentMembers**: When attendanceFormat is "explicit_present_absent", extract names from the ΠΑΡΟΝΤΕΣ list. Set to null when attendanceFormat is "composition_and_absent".
 4. **absentMembers**: Names from the ΑΠΟΝΤΕΣ / "απουσίαζαν" section. Always extract this regardless of format. Do NOT remove someone from this list just because they arrived later (Προσελεύσεις) — that information goes in attendanceChanges.
-5. **decisionExcerpt**: The decision text, starting from "ΤΟ Δ.Σ αφού έλαβε υπόψη" or similar phrasing through "ΑΠΟΦΑΣΙΖΕΙ" and the decision content. Include the full decision text — do not skip or omit any sections. Use markdown formatting to preserve structure (tables, bullet points, numbered lists, etc.). When the PDF contains tabular data, render it as a markdown table with all rows including summary/total rows. Not all tables follow the same columnar format — budget amendments may include title-change tables (ΑΠΟ/ΣΕ), revenue limit tables, or other non-standard layouts. Represent these faithfully using the most appropriate markdown structure (table, list, or formatted text). Preserve bold formatting from the PDF — if text is bold in the original, wrap it in **bold** markdown. The "decides" statement (e.g. "ΑΠΟΦΑΣΙΖΕΙ", "Το Δημοτικό Συμβούλιο … αποφασίζει ομόφωνα") must be its own paragraph — keep the full sentence on one line, separated by blank lines from surrounding text, not merged with the decision content that follows.
+5. **decisionExcerpt**: The decision text, starting from "${w.excerptStart}" or similar phrasing through "ΑΠΟΦΑΣΙΖΕΙ" and the decision content. Include the full decision text — do not skip or omit any sections. Use markdown formatting to preserve structure (tables, bullet points, numbered lists, etc.). When the PDF contains tabular data, render it as a markdown table with all rows including summary/total rows. Not all tables follow the same columnar format — budget amendments may include title-change tables (ΑΠΟ/ΣΕ), revenue limit tables, or other non-standard layouts. Represent these faithfully using the most appropriate markdown structure (table, list, or formatted text). Preserve bold formatting from the PDF — if text is bold in the original, wrap it in **bold** markdown. The "decides" statement (e.g. "ΑΠΟΦΑΣΙΖΕΙ", "${w.decides}") must be its own paragraph — keep the full sentence on one line, separated by blank lines from surrounding text, not merged with the decision content that follows.
 6. **decisionNumber**: The decision number (Αριθμός Απόφασης), e.g. "231/2025".
 7. **references**: The legal bases and references from the "αφού έλαβε υπόψη" or "Έχοντας υπόψη" section. List each reference item. Use markdown formatting (numbered list). If the section just says something generic like "τις σχετικές διατάξεις της Νομοθεσίας", return that text as-is.
 8. **voteResult**: The vote result phrase, e.g. "Ομόφωνα", "Κατά πλειοψηφία", "Κατά πλειοψηφία με ψήφους 21 υπέρ και 2 κατά". This is usually found right before or after "ΑΠΟΦΑΣΙΖΕΙ" — the «ΑΠΟΦΑΣΙΖΕΙ» of this decision, never the urgency vote that admitted an out-of-agenda subject.
-9. **voteDetails**: Every person the PDF names with a vote or a declaration. Usually that is only dissenters and declarations; when the page lists those in favour by name ("ΥΠΕΡ ψήφισαν …", "Οι κάτωθι Δημοτικοί Σύμβουλοι έδωσαν θετική ψήφο: …"), list every one of them as FOR too. Never invent a FOR entry for someone the page does not name. For a unanimous decision that names nobody, return an empty array. Some bodies name every voter, those in favour included, only when the vote is split: on such a page list every name it gives; under «Ομόφωνα» the same body names nobody, and the array stays empty. Each entry has "name" (full name) and "vote":
+9. **voteDetails**: Every person the PDF names with a vote or a declaration. Usually that is only dissenters and declarations; when the page lists those in favour by name ("ΥΠΕΡ ψήφισαν …", "Οι κάτωθι ${w.councillors} έδωσαν θετική ψήφο: …"), list every one of them as FOR too. Never invent a FOR entry for someone the page does not name. For a unanimous decision that names nobody, return an empty array.${w.groupVotes} Some bodies name every voter, those in favour included, only when the vote is split: on such a page list every name it gives; under «Ομόφωνα» the same body names nobody, and the array stays empty. Each entry has "name" (full name) and "vote":
    - "FOR" (ΥΠΕΡ) — voted in favor
    - "AGAINST" (ΚΑΤΑ) — voted against
    - "ABSTAIN" (ΛΕΥΚΟ) — blank vote, no position taken (still a vote)
    - "PRESENT" (ΠΑΡΩΝ/ΠΑΡΟΥΣΑ) — declared physical presence but did not participate in the vote (declaration, not a vote)
    - "DID_NOT_VOTE" (ΑΠΟΧΗ) — declined to participate (declaration, not a vote)
-10. **attendanceChanges**: Members who arrived late, left early, or were absent for this decision's vote. Look in "Προσελεύσεις – Αποχωρήσεις" sections, in the attendance preamble (e.g. "Ο κ. Χ απεχώρησε στην 286 ΑΚΣ", "προσήλθε κατά τη συζήτηση του 3ου θέματος"), and at the end of the document ("Κατά τη διαδικασία της ψηφοφορίας απουσίαζε ο κ. Χ"). Include the mayor when the page says the mayor arrived or left («Η Δήμαρχος … προσήλθε στη λήξη της συζήτησης του 8ου θέματος»), with the name as printed. For each person, extract:
+10. **attendanceChanges**: Members who arrived late, left early, or were absent for this decision's vote. Look in "Προσελεύσεις – Αποχωρήσεις" sections, in the attendance preamble (e.g. "Ο κ. Χ απεχώρησε στην ${w.decisionRef}", "προσήλθε κατά τη συζήτηση του 3ου θέματος"), and at the end of the document ("Κατά τη διαδικασία της ψηφοφορίας απουσίαζε ο κ. Χ"). Include the ${w.head} when the page says the ${w.head} arrived or left («${w.headArrival}»), with the name as printed. For each person, extract:
    - "name": full name as printed
-   - "type": "arrival", "departure", or "absent_for_vote" (the document says the member was out of the room for THIS decision's vote — «απουσίαζε κατά τη διαδικασία της ψηφοφορίας», «απουσίαζαν από την αίθουσα κατά την ψήφιση του θέματος» — or for a range of decisions it names — «Εκτός αιθούσης στις με αρ. 31 – 40 ΑΔΣ»)
+   - "type": "arrival", "departure", or "absent_for_vote" (the document says the member was out of the room for THIS decision's vote — «απουσίαζε κατά τη διαδικασία της ψηφοφορίας», «απουσίαζαν από την αίθουσα κατά την ψήφιση του θέματος» — or for a range of decisions it names — «Εκτός αιθούσης στις με αρ. ${w.decisionRange}»)
    - "anchor": WHAT the document pins the change to. Copy the document; never convert one kind into another.
-     - "kind": "agenda_item" (a numbered item: "κατά τη συζήτηση του 3ου θέματος", "μετά το 1ο έκτακτο θέμα"); "decision_number" (a decision number: "στην 286 ΑΚΣ", "μετά την 230 απόφαση"); "phase" (a moment named without an item number: "pre_agenda" for anything before the agenda items — «πριν την έναρξη της ημερήσιας διάταξης», «κατά τις ερωτήσεις της προ ημερησίας», «μετά την ανάδειξη του Προεδρείου», «στην ανάγνωση των δια περιφοράς»; "out_of_agenda" for «κατά τη συζήτηση των θεμάτων εκτός ημερήσιας διάταξης»); "this_document" (for absent_for_vote about this decision; an absent_for_vote that names decision numbers is "decision_number"); "session_start" / "session_end" (arrived at the start or left at the end, nothing more specific)
+     - "kind": "agenda_item" (a numbered item: "κατά τη συζήτηση του 3ου θέματος", "μετά το 1ο έκτακτο θέμα"); "decision_number" (a decision number: "στην ${w.decisionRef}", "μετά την 230 απόφαση"); "phase" (a moment named without an item number: "pre_agenda" for anything before the agenda items — «πριν την έναρξη της ημερήσιας διάταξης», «κατά τις ερωτήσεις της προ ημερησίας», «μετά την ανάδειξη του Προεδρείου», «στην ανάγνωση των δια περιφοράς»; "out_of_agenda" for «κατά τη συζήτηση των θεμάτων εκτός ημερήσιας διάταξης»); "this_document" (for absent_for_vote about this decision; an absent_for_vote that names decision numbers is "decision_number"); "session_start" / "session_end" (arrived at the start or left at the end, nothing more specific)
      - "agendaItemIndex": the item number when kind is "agenda_item", else 0
      - "outOfAgenda": true when that item is ΕΚΤΑΚΤΟ / ΕΚΤΟΣ Η.Δ., else false
      - "decisionNumber": the number as printed (e.g. "286") when kind is "decision_number", else "". For a range, the first number («στις με αρ. 31 – 40» → "31")
      - "decisionNumberTo": the last number of a range («στις με αρ. 31 – 40» → "40"); "" when the page names one decision or kind is not "decision_number"
      - "phase": "pre_agenda" or "out_of_agenda" when kind is "phase", else "none". A printed clock time («ώρα 19:18») is never an anchor: use the item printed with it, or "session_start" when the sentence says only «κατά τη διάρκεια της συνεδρίασης».
-     - "timing": "before" ("πριν τη συζήτηση"), "during" ("κατά τη διάρκεια", "κατά τη συζήτηση", "στην 286 ΑΚΣ"), "after" ("μετά τη λήξη", "μετά το 5ο θέμα", "μετά την 230 ΑΚΣ"), or "none" when the kind carries no timing
+     - "timing": "before" ("πριν τη συζήτηση"), "during" ("κατά τη διάρκεια", "κατά τη συζήτηση", "στην ${w.decisionRef}"), "after" ("μετά τη λήξη", "μετά το 5ο θέμα", "μετά την ${w.laterDecisionRef}"), or "none" when the kind carries no timing
    - "rawText": the original sentence describing this change
    If no such statements exist, return an empty array.
 11. **discussionOrder**: When subjects were discussed out of the standard agenda order (e.g. "Προτάθηκε η αλλαγή σειράς συζήτησης", items reordered, or out-of-agenda items inserted between regular items), extract the full discussion sequence including both regular and out-of-agenda/emergency items. Each entry is an object with:
@@ -318,10 +392,10 @@ Extract the following information from the PDF:
    - "nonAgendaReason": "outOfAgenda" if this is an out-of-agenda/emergency item (ΕΚΤΑΚΤΟ ΘΕΜΑ, ΘΕΜΑ ΕΚΤΟΣ Η.Δ., etc.), null for regular agenda items (ΘΕΜΑ Η.Δ., τακτικό θέμα)
    - Return null if the subject/topic number cannot be determined. Return null when the page prints no item number for THIS decision; never infer one from position, from the decision number, or from a "1ο" in a heading that belongs to another item.
    - "subjectHeading" (a separate top-level field): the heading you read the number from, exactly as printed («ΘΕΜΑ 3ο», «1ο ΕΚΤΑΚΤΟ ΘΕΜΑ», «ΘΕΜΑ ΕΚΤΟΣ Η.Δ. 2ο»). Return "" when there is no such heading — a decision that prints only «Αριθμός Απόφασης 129/2026» and calls its item «το παρακάτω θέμα» has no heading and no item number.
-13. **mayorPresent**: Whether the city mayor (Δήμαρχος/Δήμαρχο) was present at the session. This is usually stated in a narrative paragraph separate from the council member attendance list. Look for phrases like "Ο/Η Δήμαρχος ... προσκλήθηκε νομίμως και παρέστη" or "Ο/Η Δήμαρχος ... παρών/παρούσα" (present), or "Ο/Η Δήμαρχος ... δεν ήταν παρών/παρούσα" or "απουσίαζε" (absent). Return an object with "present" (boolean) and "rawText" (the original sentence from the PDF describing the mayor's presence/absence). Return null if mayor presence is not mentioned.
+13. **mayorPresent**: Whether ${w.headWithTitle} was present at the session. ${w.headPresence} Return an object with "present" (boolean) and "rawText" (the original sentence from the PDF describing the ${w.head}'s presence/absence). Return null if ${w.head} presence is not mentioned.
 14. **incomplete**: Set to true ONLY if the document appears physically truncated — i.e. you can see attendance lists and preamble but the decision section starting with "ΑΠΟΦΑΣΙΖΕΙ" is not present because the provided pages end before reaching it. Set to false if you can see the "ΑΠΟΦΑΣΙΖΕΙ" section, even if some fields within it (like the vote result phrase) are missing or unclear. Missing data in a complete document is a data quality issue, not truncation.
 
-15. **presidedBy**: When the page says someone presided over the session in place of the mayor or the president («ο Αντιπρόεδρος κ. Χ, ο οποίος προήδρευσε λόγω της απουσίας της Δημάρχου», «προεδρεύοντος του Αντιδημάρχου κ. Χ»), return {"name": the full name as printed, "rawText": the sentence}. Presiding means chairing the meeting (προήδρευσε, προεδρεύων, προεδρεύοντος). A deputy standing in for the absent mayor in the mayor's capacity («του Δημάρχου απουσιάζοντος και αναπληρούμενου από τον Αντιδήμαρχο κ. Χ») is NOT presiding unless the page also says he chaired; the session's usual president still presides. Otherwise {"name": "", "rawText": ""}.
+15. **presidedBy**: When the page says someone presided over the session in place of the ${w.head} or the president (${w.presidedExamples}), return {"name": the full name as printed, "rawText": the sentence}. Presiding means chairing the meeting (προήδρευσε, προεδρεύων, προεδρεύοντος). A deputy standing in for the absent ${w.head} in the ${w.head}'s capacity (${w.deputyStandIn}) is NOT presiding unless the page also says he chaired; the session's usual president still presides. Otherwise {"name": "", "rawText": ""}.
 
 16. **actingSecretary**: When the page says someone kept the minutes in the secretary's place («Η εκτελούσα χρέη Γραμματέα κα. Χ», «χρέη γραμματέα εκτέλεσε ο κ. Χ»), return {"name": the full name as printed, "rawText": the sentence}. Otherwise {"name": "", "rawText": ""}.
 
@@ -330,6 +404,7 @@ Extract the following information from the PDF:
 18. **decisionAttendance**: Some bodies print, AFTER the decision text, the members present for THIS decision: a list headed ΤΑ ΜΕΛΗ / ΠΑΡΟΝΤΑ ΜΕΛΗ. Return {"present": the names in that list, "rawText": the heading and its first line}. A list of who had LEFT (ΑΠΟΧΩΡΗΣΑΝΤΕΣ) is not a present list: never put its names in "present". When the page prints no such list, return {"present": [], "rawText": ""}. Never copy the opening roll call (ΠΑΡΟΝΤΕΣ/ΣΥΝΘΕΣΗ at the top) here, and never remove anyone from presentMembers because of this list.
 
 If a field cannot be found, use empty array for lists, empty string for text, and null where indicated.`;
+}
 // The output shape itself is not described here — it is enforced by
 // EXTRACTION_OUTPUT_SCHEMA via structured outputs, so the prompt only needs
 // the field-finding guidance above.
@@ -554,22 +629,9 @@ const MEMBER_MATCH_SCHEMA = {
     additionalProperties: false,
 };
 
-/**
- * Step 2: LLM fallback for names that couldn't be matched by token-sort.
- * Sends unmatched names + available people to haiku for semantic matching.
- */
-export async function llmMatchMembers(
-    unmatchedNames: string[],
-    availablePeople: PersonForMatching[],
-): Promise<{ matched: { name: string; personId: string }[]; stillUnmatched: string[]; usage: Anthropic.Messages.Usage }> {
-    if (unmatchedNames.length === 0 || availablePeople.length === 0) {
-        return { matched: [], stillUnmatched: unmatchedNames, usage: { ...NO_USAGE } };
-    }
-
-    console.log(`  LLM matching ${unmatchedNames.length} unmatched names against ${availablePeople.length} people`);
-
-    const { result: response, usage } = await aiChat<{ matches: { name: string; personId: string | null }[] }>({
-        systemPrompt: `You are a Greek name matcher for municipal council members.
+/** The system prompt of the matcher of printed names to the people of the meeting. */
+export function memberMatchSystemPrompt(authorityType?: AuthorityType): string {
+    return `You are a Greek name matcher for ${authorityTerms(authorityType).en.adjective} council members.
 
 Match each name from "unmatchedNames" to its corresponding person from "availablePeople".
 Names may differ in:
@@ -588,7 +650,26 @@ Rules:
 - "name" must be the EXACT string from unmatchedNames
 - "personId" must be an id from availablePeople, or null if no match
 - When the surname matches exactly, match confidently even if the first name differs significantly (it's almost certainly a diminutive)
-- The same personId may be returned for several names. "unmatchedNames" is collected across every document of one meeting, and two documents often spell the same member differently`,
+- The same personId may be returned for several names. "unmatchedNames" is collected across every document of one meeting, and two documents often spell the same member differently`;
+}
+
+/**
+ * Step 2: LLM fallback for names that couldn't be matched by token-sort.
+ * Sends unmatched names + available people to haiku for semantic matching.
+ */
+export async function llmMatchMembers(
+    unmatchedNames: string[],
+    availablePeople: PersonForMatching[],
+    authorityType?: AuthorityType,
+): Promise<{ matched: { name: string; personId: string }[]; stillUnmatched: string[]; usage: Anthropic.Messages.Usage }> {
+    if (unmatchedNames.length === 0 || availablePeople.length === 0) {
+        return { matched: [], stillUnmatched: unmatchedNames, usage: { ...NO_USAGE } };
+    }
+
+    console.log(`  LLM matching ${unmatchedNames.length} unmatched names against ${availablePeople.length} people`);
+
+    const { result: response, usage } = await aiChat<{ matches: { name: string; personId: string | null }[] }>({
+        systemPrompt: memberMatchSystemPrompt(authorityType),
         userPrompt: JSON.stringify({
             unmatchedNames,
             availablePeople: availablePeople.map(p => ({ id: p.id, name: p.name })),
@@ -1021,9 +1102,9 @@ export function withDefaults(raw: RawExtractedDecision): RawExtractedDecision {
 }
 
 /** One extraction call over a PDF, whole or in part. */
-function readPdfPart(userPrompt: string, documentBase64: string, label: string, schema: typeof PARTIAL_READ_OUTPUT_SCHEMA | typeof EXTRACTION_OUTPUT_SCHEMA = EXTRACTION_OUTPUT_SCHEMA): Promise<ResultWithUsage<RawLlmExtraction>> {
+function readPdfPart(authorityType: AuthorityType | undefined, userPrompt: string, documentBase64: string, label: string, schema: typeof PARTIAL_READ_OUTPUT_SCHEMA | typeof EXTRACTION_OUTPUT_SCHEMA = EXTRACTION_OUTPUT_SCHEMA): Promise<ResultWithUsage<RawLlmExtraction>> {
     return aiChat<RawLlmExtraction>({
-        systemPrompt: EXTRACTION_SYSTEM_PROMPT,
+        systemPrompt: extractionSystemPrompt(authorityType),
         userPrompt,
         documentBase64,
         outputFormat: { type: 'json_schema', schema },
@@ -1047,33 +1128,38 @@ function continuationPagesNote(pageIndices: number[], totalPages: number, frontP
     return `Note: You are seeing ${pages} of a ${totalPages}-page document. The text of ${decision} was read from pages 1-${frontPages}, which end before its closing block does; these pages start at page ${frontPages}. From these pages report only that closing block: the whole list of members present for this decision (ΤΑ ΜΕΛΗ) as these pages print it, every named vote or declaration, members absent for this decision's vote or who left before it, and the decision number if these pages print it. Return "" for decisionExcerpt and references, and set "incomplete" to false. If these pages belong to another document (an attached decision of another body, a study, a table), return empty lists and "" or null for every field. Set "closingBlockContinues" to true if the closing block still continues past page ${pageIndices[pageIndices.length - 1] + 1}.`;
 }
 
-export async function extractDecisionFromPdf(pdfUrl: string, mayorName?: string, skipCache?: boolean, hints?: string): Promise<ResultWithUsage<RawExtractedDecision> & { fromCache: boolean; warnings?: DecisionWarning[] }> {
-    if (skipCache) return withoutCacheReads(() => extractDecisionFromPdf(pdfUrl, mayorName, false, hints));
-    const out = await extractUncached(pdfUrl, mayorName, hints);
+/** The user prompt of an extraction: the task, the head of the authority when the request names one, and the body's conventions. */
+export function extractionUserPrompt(mayorName: string | undefined, hints: string | undefined, authorityType: AuthorityType = DEFAULT_AUTHORITY_TYPE): string {
+    const userPromptParts = [`Extract the required information from this Greek ${authorityTerms(authorityType).en.adjective} council decision PDF.`];
+    if (mayorName) {
+        userPromptParts.push(`${EXTRACTION_WORDS[authorityType].headIs}${mayorName}`);
+    }
+    if (hints) {
+        userPromptParts.push(hints);
+    }
+    return userPromptParts.join('\n');
+}
+
+export async function extractDecisionFromPdf(pdfUrl: string, mayorName?: string, skipCache?: boolean, hints?: string, authorityType?: AuthorityType): Promise<ResultWithUsage<RawExtractedDecision> & { fromCache: boolean; warnings?: DecisionWarning[] }> {
+    if (skipCache) return withoutCacheReads(() => extractDecisionFromPdf(pdfUrl, mayorName, false, hints, authorityType));
+    const out = await extractUncached(pdfUrl, mayorName, hints, authorityType);
     // A cache hit reports no usage, so an extraction that cost nothing came entirely from recordings.
     return { ...out, fromCache: out.usage.input_tokens === 0 && out.usage.output_tokens === 0 };
 }
 
-async function extractUncached(pdfUrl: string, mayorName: string | undefined, hints: string | undefined): Promise<ResultWithUsage<RawExtractedDecision> & { fromCache: boolean; warnings?: DecisionWarning[] }> {
+async function extractUncached(pdfUrl: string, mayorName: string | undefined, hints: string | undefined, authorityType: AuthorityType | undefined): Promise<ResultWithUsage<RawExtractedDecision> & { fromCache: boolean; warnings?: DecisionWarning[] }> {
 
     const pdfBuffer = await downloadPdfAsBuffer(pdfUrl);
     const srcDoc = await PDFDocument.load(pdfBuffer);
     const totalPages = srcDoc.getPageCount();
 
-    const userPromptParts = ['Extract the required information from this Greek municipal council decision PDF.'];
-    if (mayorName) {
-        userPromptParts.push(`The city mayor is: ${mayorName}`);
-    }
-    if (hints) {
-        userPromptParts.push(hints);
-    }
-    const userPrompt = userPromptParts.join('\n');
+    const userPrompt = extractionUserPrompt(mayorName, hints, authorityType);
 
     // Small PDFs: send the whole thing in one call
     if (totalPages <= SMALL_PDF_THRESHOLD) {
         console.log(`  PDF has ${totalPages} pages (≤${SMALL_PDF_THRESHOLD}), sending whole document`);
         const base64 = pdfBuffer.toString('base64');
-        const { result: raw, usage } = await readPdfPart(userPrompt, base64, 'decision-extraction');
+        const { result: raw, usage } = await readPdfPart(authorityType, userPrompt, base64, 'decision-extraction');
 
         const result = normalizeExtraction(raw);
         return { result, usage, fromCache: false };
@@ -1096,7 +1182,7 @@ async function extractUncached(pdfUrl: string, mayorName: string | undefined, hi
             ? `${userPrompt}\n\nNote: You are seeing pages 1-${actualPages} of a ${totalPages}-page document. If the decision section ("ΑΠΟΦΑΣΙΖΕΙ") is not visible in these pages because the document is cut off, set "incomplete" to true. If you can see "ΑΠΟΦΑΣΙΖΕΙ" but some details are missing or unclear, set "incomplete" to false. Set "closingBlockContinues" to true when these pages end before this decision's closing block is complete: the list of members (ΤΑ ΜΕΛΗ), the signatures or the named votes continue past page ${actualPages}.`
             : userPrompt;
 
-        const { result: raw, usage } = await readPdfPart(partialPrompt, partialBase64, 'decision-extraction:partial', windowed ? PARTIAL_READ_OUTPUT_SCHEMA : EXTRACTION_OUTPUT_SCHEMA);
+        const { result: raw, usage } = await readPdfPart(authorityType, partialPrompt, partialBase64, 'decision-extraction:partial', windowed ? PARTIAL_READ_OUTPUT_SCHEMA : EXTRACTION_OUTPUT_SCHEMA);
 
         totalUsage = addUsage(totalUsage, usage);
         let result = normalizeExtraction(raw);
@@ -1122,6 +1208,7 @@ async function extractUncached(pdfUrl: string, mayorName: string | undefined, hi
                 let continuation: ResultWithUsage<RawLlmExtraction>;
                 try {
                     continuation = await readPdfPart(
+                        authorityType,
                         `${userPrompt}\n\n${continuationPagesNote(continuationPages, totalPages, actualPages, result.decisionNumber)}`,
                         await extractPdfPageSet(srcDoc, continuationPages),
                         'decision-extraction:continuation',
@@ -1152,6 +1239,7 @@ async function extractUncached(pdfUrl: string, mayorName: string | undefined, hi
             let closing: ResultWithUsage<RawLlmExtraction>;
             try {
                 closing = await readPdfPart(
+                    authorityType,
                     `${userPrompt}\n\n${closingPagesNote(closingPages, totalPages)}`,
                     await extractPdfPageSet(srcDoc, closingPages),
                     'decision-extraction:closing',
@@ -1197,7 +1285,7 @@ async function extractUncached(pdfUrl: string, mayorName: string | undefined, hi
         const tailBase64 = await extractPdfPages(srcDoc, windowStart, windowEnd);
         const tailPrompt = `${userPrompt}\n\nNote: You are seeing pages ${windowStart + 1}-${windowEnd} of a ${totalPages}-page document. The earlier pages contained attendance lists and preamble but not the decision section. Extract the decision information from these pages. If the decision section ("ΑΠΟΦΑΣΙΖΕΙ") is not visible in these pages either, set "incomplete" to true.`;
 
-        const { result: tailRaw, usage } = await readPdfPart(tailPrompt, tailBase64, 'decision-extraction:tail');
+        const { result: tailRaw, usage } = await readPdfPart(authorityType, tailPrompt, tailBase64, 'decision-extraction:tail');
 
         totalUsage = addUsage(totalUsage, usage);
         const tailResult = normalizeExtraction(tailRaw);

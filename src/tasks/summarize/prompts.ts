@@ -616,19 +616,19 @@ ${MARKDOWN_REFERENCE_FORMAT_INSTRUCTIONS}
  * from all the speech tagged to it. The description rules are the ones the batch step follows;
  * only the input differs.
  */
-export function getSubjectDescriptionSystemPrompt(administrativeBodyName?: string, cityLanguage?: CityLanguage): string {
+export function getSubjectDescriptionSystemPrompt(administrativeBodyName?: string, cityLanguage?: CityLanguage, authorityType?: AuthorityType): string {
   const bodyInfo = administrativeBodyName
     ? ` Όργανο: ${administrativeBodyName}.`
     : '';
 
-  return `Γράφεις την περιγραφή (description) ενός θέματος μιας συνεδρίασης και κρίνεις πόσο σημαντικό είναι για τις ειδοποιήσεις προς τους δημότες.${bodyInfo}
+  return `Γράφεις την περιγραφή (description) ενός θέματος μιας συνεδρίασης και κρίνεις πόσο σημαντικό είναι για τις ειδοποιήσεις προς ${authorityTerms(authorityType).el.residentsAccusative}.${bodyInfo}
 
 Σου δίνονται: ο τίτλος του θέματος, η θέση του στη συνεδρίαση (εντός, προ ή εκτός ημερήσιας διάταξης), ποιος το εισηγήθηκε ή το έθεσε, όσοι μίλησαν με τον ρόλο και την παράταξή τους, και ΟΛΗ η συζήτηση του θέματος με τη σειρά που έγινε.
 Για ένα θέμα της ημερήσιας διάταξης σου δίνεται και η περιγραφή του όπως γράφτηκε από την ημερήσια διάταξη, πριν από τη συνεδρίαση. Εξηγεί τι είναι το θέμα. Η description λέει τι ειπώθηκε στη συνεδρίαση.
 
 ${descriptionRules(cityLanguage)}
 
-${importanceGuidelines('debate')}
+${importanceGuidelines('debate', authorityType)}
 
 ${MARKDOWN_REFERENCE_FORMAT_INSTRUCTIONS}
 
