@@ -56,7 +56,7 @@ Each batch receives the current subject list and a `meetingProgressSummary` (Gre
 After batch processing, subjects created independently across batches may overlap or fragment. `mergeSubjects` uses an LLM call to deduplicate them. Only `BEFORE_AGENDA` subjects can be merged away; `IN_AGENDA` and `OUT_OF_AGENDA` subjects are always preserved. Utterance statuses referencing merged subjects are remapped to the surviving subject.
 
 #### Subject Descriptions and Importance (Phase 2.5)
-The batch step reads the meeting in parts, so its description of a subject can miss whole rounds of the debate, and it cannot tell a debated subject from one that passed without a word. `writeSubjectDescriptions` makes one call for each primary subject somebody spoke on. The call gets all the speech tagged to the subject, its agenda place, who raised it, each speaker with role and party, its location and, for an agenda item, the text the agenda task wrote. It returns the description and the two notification values (`topicImportance`, `proximityImportance`) with a one-sentence reason that stays in the run record.
+The batch step reads the meeting in parts, so its description of a subject can miss whole rounds of the debate, and it cannot tell a debated subject from one that passed without a word. `writeSubjectDescriptions` makes one call for each primary subject somebody spoke on. The call gets all the speech tagged to the subject, its agenda place, who raised it, each speaker with role, party and person id, its location and, for an agenda item, the text the agenda task wrote. The result keeps only a `REF:UTTERANCE` link to an utterance of the subject and a `REF:PERSON` link to a speaker on it (`sanitizeReferences`); any other link keeps its text. It returns the description and the two notification values (`topicImportance`, `proximityImportance`) with a one-sentence reason that stays in the run record.
 
 The description rules are one text (`descriptionRules`), shared with the batch step, which still writes a description to tell subjects apart across batches. The batch step does not judge importance. A subject nobody spoke on is not announced after the meeting and keeps the radius the agenda gave it; a subject discussed under another takes that one's importance. The step runs beside the enrichment, and a call that fails leaves the batch step's description in place.
 
@@ -71,7 +71,7 @@ Each utterance is tagged directly:
 - `OTHER`: procedural without specific subject — `subjectId: null`
 
 #### Markdown References
-Descriptions and speaker contributions use `[text](REF:TYPE:compressedId)` links where TYPE is `UTTERANCE`, `PERSON`, or `PARTY`. Decompressed to full UUIDs in the final output.
+Descriptions and speaker contributions use `[text](REF:TYPE:compressedId)` links where TYPE is `UTTERANCE`, `PERSON`, or `PARTY`. A Phase 2.5 description keeps only `UTTERANCE` and `PERSON` links (see above). Decompressed to full UUIDs in the final output.
 
 ### Dependencies
 - **Anthropic Claude API**: batch processing, speaker contributions, subject merge, web context
