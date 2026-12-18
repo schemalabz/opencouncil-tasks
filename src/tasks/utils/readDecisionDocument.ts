@@ -51,16 +51,18 @@ const READING_SCHEMA = {
 };
 
 /** The words of the reading prompt that name the kind of the authority: its documents, the act of its head, its bodies. */
-const READING_WORDS: Record<AuthorityType, { documents: string; headAct: string; bodyExamples: string }> = {
+const READING_WORDS: Record<AuthorityType, { documents: string; headAct: string; bodyExamples: string; numberLabels: string }> = {
     municipality: {
         documents: 'Greek municipal decision documents',
         headAct: 'a mayoral act (ΑΠΟΦΑΣΗ ΔΗΜΑΡΧΟΥ)',
         bodyExamples: '"ΔΗΜΟΤΙΚΟ ΣΥΜΒΟΥΛΙΟ", "ΔΗΜΟΤΙΚΗ ΕΠΙΤΡΟΠΗ", "ΟΙΚΟΝΟΜΙΚΗ ΕΠΙΤΡΟΠΗ", "5η Δημοτική Κοινότητα", "ΕΠΙΤΡΟΠΗ ΠΟΙΟΤΗΤΑΣ ΖΩΗΣ"',
+        numberLabels: 'Αρ. Απόφασης, ΑΡΙΘΜ. ΑΠΟΦ, ΑΡΙΘΜΟΣ ΑΠΟΦΑΣΗΣ, Α.Δ.Σ., ΑΠΟΦΑΣΗ ΑΡΙΘ.',
     },
     region: {
         documents: 'Greek regional decision documents',
         headAct: 'an act of the regional governor (ΑΠΟΦΑΣΗ ΠΕΡΙΦΕΡΕΙΑΡΧΗ)',
         bodyExamples: '"ΠΕΡΙΦΕΡΕΙΑΚΟ ΣΥΜΒΟΥΛΙΟ", "ΠΕΡΙΦΕΡΕΙΑΚΗ ΕΠΙΤΡΟΠΗ", "ΟΙΚΟΝΟΜΙΚΗ ΕΠΙΤΡΟΠΗ", "ΕΠΙΤΡΟΠΗ ΠΕΡΙΒΑΛΛΟΝΤΟΣ ΚΑΙ ΑΝΑΠΤΥΞΗΣ"',
+        numberLabels: 'Αρ. Απόφασης, ΑΡΙΘΜ. ΑΠΟΦ, ΑΡΙΘΜΟΣ ΑΠΟΦΑΣΗΣ, ΑΠΟΦΑΣΗ ΑΡΙΘ., "απόφαση: 14/42/30-10-2025" (the first number)',
     },
 };
 
@@ -72,7 +74,7 @@ export function readingSystemPrompt(authorityType: AuthorityType = DEFAULT_AUTHO
 1. **notADecision** — true when the document is NOT a decision of a deliberative session: an agenda (ΗΜΕΡΗΣΙΑ ΔΙΑΤΑΞΗ), an invitation (ΠΡΟΣΚΛΗΣΗ), ${words.headAct}, a declaratory act (ΔΙΑΠΙΣΤΩΤΙΚΗ ΠΡΑΞΗ), or any other administrative document. When true, every other field is null.
 2. **meetingDate** — the date of the session (συνεδρίαση) that PRODUCED this decision, as stated in the header or preamble (e.g. "συνήλθε ... σήμερα την 2α Ιουνίου 2026", "Στα Χανιά, σήμερα την ...", "της 27ης/29-7-2026 Συνεδρίασης", "στις 15 Ιανουαρίου 2024"). Return it as YYYY-MM-DD.
    CRITICAL: the decision body mentions other dates — of laws, contracts, referenced decisions (e.g. "εγκρίνει την 12 Μαρτίου 2019 σύμβαση"). Those are NOT the session date. The document's own issue date is also NOT the session date: the letterhead date, the protocol date (Αρίθμ. Πρωτ.), the "Ημερομηνία έκδοσης", and the digital-signature date all record when the document was issued or published, days after the session. Only return the date the session itself convened. If the session date is not stated, or you cannot tell which date is the session date, return null.
-3. **decisionNumber** — the decision's own number, without its label. Labels vary: Αρ. Απόφασης, ΑΡΙΘΜ. ΑΠΟΦ, ΑΡΙΘΜΟΣ ΑΠΟΦΑΣΗΣ, Α.Δ.Σ., ΑΠΟΦΑΣΗ ΑΡΙΘ., and the ΠΡΑΞΗ family (ΠΡΑΞΗ 1487, ΑΡΙΘΜΟΣ ΠΡΑΞΗΣ, "Η με αριθμό 1487/2026 Πράξη", "Πράξη με αριθμό 93"). Examples: "ΑΡΙΘΜ. ΑΠΟΦ: 123 / 2024" → "123/2024", "Αρ. Απόφασης:206" → "206", "ΠΡΑΞΗ 1487" → "1487". This is NOT the protocol number (ΑΡΙΘΜ. ΠΡΩΤ / Αρ. Πρωτ. / αριθμό πρωτοκόλλου) — never return the protocol number. Null if absent.
+3. **decisionNumber** — the decision's own number, without its label. Labels vary: ${words.numberLabels}, and the ΠΡΑΞΗ family (ΠΡΑΞΗ 1487, ΑΡΙΘΜΟΣ ΠΡΑΞΗΣ, "Η με αριθμό 1487/2026 Πράξη", "Πράξη με αριθμό 93"). Examples: "ΑΡΙΘΜ. ΑΠΟΦ: 123 / 2024" → "123/2024", "Αρ. Απόφασης:206" → "206", "ΠΡΑΞΗ 1487" → "1487". This is NOT the protocol number (ΑΡΙΘΜ. ΠΡΩΤ / Αρ. Πρωτ. / αριθμό πρωτοκόλλου) — never return the protocol number. Null if absent.
 4. **body** — the deliberative body that held the session, verbatim as the document names it (e.g. ${words.bodyExamples}). Null when no body is named.
 
 The document may be a scanned image — read it visually. Labels may use Latin lookalike characters (APIΘM. AΠOΦ). Return null for any field you cannot determine with confidence: a null is recoverable, a wrong value is not.`;

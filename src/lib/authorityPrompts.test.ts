@@ -208,6 +208,9 @@ describe("the prompts of a region", () => {
         expect(municipalWordsIn(getAgendaSystemPrompt("el"))).not.toEqual([]);
         expect(municipalWordsIn(buildSpeakerSystemPrompt("el"))).not.toEqual([]);
         expect(municipalWordsIn("Η ΔΗΜΟΣΙΕΥΣΗ έγινε σε δημόσιο χώρο, unlistedCapacity")).toEqual([]);
+        expect(municipalWordsIn("προς τους δημότες")).toHaveLength(1);
+        expect(municipalWordsIn("στην 286 ΑΚΣ, στις 31 – 40 ΑΔΣ, Α.Δ.Σ. 12")).toHaveLength(3);
+        expect(municipalWordsIn("ΑΔΣΑ ΚΑΚΣ")).toEqual([]);
     });
 
     it("names the region and its officers", () => {
@@ -238,6 +241,18 @@ describe("the prompts of a region", () => {
         expect(prompts["processAgenda: system prompt"]()).toContain("περιφερειακή ενότητα");
     });
 
+    it("tells a region what the notification's radius is and what has no point", () => {
+        for (const when of ["agenda", "debate"] as const) {
+            const region = importanceGuidelines(when, "region");
+            expect(region).toContain('περίπου 400 μέτρα ("near") ή 1,5 χιλιόμετρο ("wide") από ΕΝΑ σημείο');
+            expect(region).toContain("✓ Ολόκληρη πόλη ή περιφερειακή ενότητα, δίκτυο δρόμων, κόλπος, λίμνη");
+            expect(region).not.toContain('"wide" - Η ευρύτερη περιοχή');
+            expect(region).toContain('(όχι οι αναμορφώσεις και οι τροποποιήσεις τους, που είναι "doNotNotify")');
+            expect(region).toContain("Μελέτη Περιβαλλοντικών Επιπτώσεων, ΜΠΕ");
+            expect(importanceGuidelines(when)).not.toContain("400 μέτρα");
+        }
+    });
+
     it("reads the decisions of a region as a regional council's", () => {
         expect(prompts["pollDecisions: the resolver"]()).toContain("Greek regional council agenda subjects");
         expect(prompts["pollDecisions: the reading of a document"]()).toContain("ΑΠΟΦΑΣΗ ΠΕΡΙΦΕΡΕΙΑΡΧΗ");
@@ -246,6 +261,13 @@ describe("the prompts of a region", () => {
         expect(extraction).toContain("ΣΥΝΘΕΣΗ ΠΕΡΙΦΕΡΕΙΑΚΟΥ ΣΥΜΒΟΥΛΙΟΥ");
         expect(extraction).toContain("**mayorPresent**: Whether the regional governor (Περιφερειάρχης/Περιφερειάρχη) was present");
         expect(extraction).toContain("«προεδρεύοντος του Αντιπεριφερειάρχη κ. Χ»");
+        expect(extraction).toContain("prints the governor as the first line of the list of those present");
+        expect(extraction).toContain("never copy that line into presentMembers or compositionMembers");
+        expect(extraction).toContain("records a split vote by group (παράταξη)");
+        expect(extraction).toContain('"Ο κ. Χ απεχώρησε στην 286η απόφαση"');
+        expect(extractionSystemPrompt()).toContain('"Ο κ. Χ απεχώρησε στην 286 ΑΚΣ"');
+        expect(extractionSystemPrompt()).toContain('"Ο/Η Δήμαρχος ... προσκλήθηκε νομίμως και παρέστη"');
+        expect(extractionSystemPrompt()).not.toContain("παράταξη");
         expect(prompts["pollDecisions: the user prompt of an extraction"]()).toContain("The regional governor (Περιφερειάρχης) is: Μαρία Παππά");
         expect(extractionSystemPrompt()).toContain("**mayorPresent**: Whether the city mayor (Δήμαρχος/Δήμαρχο) was present");
     });

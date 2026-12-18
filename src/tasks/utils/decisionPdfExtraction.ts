@@ -292,6 +292,14 @@ const EXTRACTION_WORDS: Record<AuthorityType, {
     presidedExamples: string;
     deputyStandIn: string;
     headIs: string;
+    /** How the document says the head was there: the cues of item 13. */
+    headPresence: string;
+    /** How the document records a split vote: the cues of item 9 beyond the shared ones. */
+    groupVotes: string;
+    /** A decision named by its number, as the minutes refer to it. */
+    decisionRef: string;
+    laterDecisionRef: string;
+    decisionRange: string;
 }> = {
     municipality: {
         documents: 'Greek municipal council decision PDFs (Αποφάσεις Δημοτικού Συμβουλίου)',
@@ -307,6 +315,11 @@ const EXTRACTION_WORDS: Record<AuthorityType, {
         presidedExamples: '«ο Αντιπρόεδρος κ. Χ, ο οποίος προήδρευσε λόγω της απουσίας της Δημάρχου», «προεδρεύοντος του Αντιδημάρχου κ. Χ»',
         deputyStandIn: '«του Δημάρχου απουσιάζοντος και αναπληρούμενου από τον Αντιδήμαρχο κ. Χ»',
         headIs: 'The city mayor is: ',
+        headPresence: 'This is usually stated in a narrative paragraph separate from the council member attendance list. Look for phrases like "Ο/Η Δήμαρχος ... προσκλήθηκε νομίμως και παρέστη" or "Ο/Η Δήμαρχος ... παρών/παρούσα" (present), or "Ο/Η Δήμαρχος ... δεν ήταν παρών/παρούσα" or "απουσίαζε" (absent).',
+        groupVotes: '',
+        decisionRef: '286 ΑΚΣ',
+        laterDecisionRef: '230 ΑΚΣ',
+        decisionRange: '31 – 40 ΑΔΣ',
     },
     region: {
         documents: 'Greek regional council decision PDFs (Αποφάσεις Περιφερειακού Συμβουλίου)',
@@ -322,6 +335,11 @@ const EXTRACTION_WORDS: Record<AuthorityType, {
         presidedExamples: '«ο Αντιπρόεδρος κ. Χ, ο οποίος προήδρευσε λόγω της απουσίας του Περιφερειάρχη», «προεδρεύοντος του Αντιπεριφερειάρχη κ. Χ»',
         deputyStandIn: '«του Περιφερειάρχη απουσιάζοντος και αναπληρούμενου από τον Αντιπεριφερειάρχη κ. Χ»',
         headIs: 'The regional governor (Περιφερειάρχης) is: ',
+        headPresence: 'A regional council extract usually prints the governor as the first line of the list of those present («Στη συνεδρίαση παραβρέθηκαν οι: Ι. ΑΛΕΞΑΝΔΡΟΣ ΚΑΧΡΙΜΑΝΗΣ, Περιφερειάρχης Ηπείρου», «ΠΑΡΟΝΤΕΣ: Ο Περιφερειάρχης ΑΜΘ κ. Χ»), before the deputy governors (Αντιπεριφερειάρχες), the officers of the council and the councillors. That line means present, and it is the rawText. The governor is not a council member: never copy that line into presentMembers or compositionMembers. An «Αναπληρώτρια Περιφερειάρχης» or an «Αντιπεριφερειάρχης» is not the governor. A sentence can say it instead («Ο Περιφερειάρχης … παρέστη», «απουσίαζε ο Περιφερειάρχης»).',
+        groupVotes: ' A regional council often records a split vote by group (παράταξη) rather than by person: «Μειοψηφεί η παράταξη «Χ»», «η παράταξη «Χ» ψήφισε λευκό», «κατά ψήφισαν οι σύμβουλοι της παράταξης «Χ»». When the page names the group and not its members, give that vote to every member the ΠΑΡΟΝΤΕΣ list prints under that group (the roll call groups the councillors by παράταξη), leaving out anyone the page lists as absent or departed; when the roll call does not group them, add no entry for that group. A group that «ψηφίζει παρών – λευκό» is ABSTAIN.',
+        decisionRef: '286η απόφαση',
+        laterDecisionRef: '230ή απόφαση',
+        decisionRange: '31 – 40 αποφάσεις',
     },
 };
 
@@ -345,23 +363,23 @@ Extract the following information from the PDF:
 6. **decisionNumber**: The decision number (Αριθμός Απόφασης), e.g. "231/2025".
 7. **references**: The legal bases and references from the "αφού έλαβε υπόψη" or "Έχοντας υπόψη" section. List each reference item. Use markdown formatting (numbered list). If the section just says something generic like "τις σχετικές διατάξεις της Νομοθεσίας", return that text as-is.
 8. **voteResult**: The vote result phrase, e.g. "Ομόφωνα", "Κατά πλειοψηφία", "Κατά πλειοψηφία με ψήφους 21 υπέρ και 2 κατά". This is usually found right before or after "ΑΠΟΦΑΣΙΖΕΙ" — the «ΑΠΟΦΑΣΙΖΕΙ» of this decision, never the urgency vote that admitted an out-of-agenda subject.
-9. **voteDetails**: Every person the PDF names with a vote or a declaration. Usually that is only dissenters and declarations; when the page lists those in favour by name ("ΥΠΕΡ ψήφισαν …", "Οι κάτωθι ${w.councillors} έδωσαν θετική ψήφο: …"), list every one of them as FOR too. Never invent a FOR entry for someone the page does not name. For a unanimous decision that names nobody, return an empty array. Some bodies name every voter, those in favour included, only when the vote is split: on such a page list every name it gives; under «Ομόφωνα» the same body names nobody, and the array stays empty. Each entry has "name" (full name) and "vote":
+9. **voteDetails**: Every person the PDF names with a vote or a declaration. Usually that is only dissenters and declarations; when the page lists those in favour by name ("ΥΠΕΡ ψήφισαν …", "Οι κάτωθι ${w.councillors} έδωσαν θετική ψήφο: …"), list every one of them as FOR too. Never invent a FOR entry for someone the page does not name. For a unanimous decision that names nobody, return an empty array.${w.groupVotes} Some bodies name every voter, those in favour included, only when the vote is split: on such a page list every name it gives; under «Ομόφωνα» the same body names nobody, and the array stays empty. Each entry has "name" (full name) and "vote":
    - "FOR" (ΥΠΕΡ) — voted in favor
    - "AGAINST" (ΚΑΤΑ) — voted against
    - "ABSTAIN" (ΛΕΥΚΟ) — blank vote, no position taken (still a vote)
    - "PRESENT" (ΠΑΡΩΝ/ΠΑΡΟΥΣΑ) — declared physical presence but did not participate in the vote (declaration, not a vote)
    - "DID_NOT_VOTE" (ΑΠΟΧΗ) — declined to participate (declaration, not a vote)
-10. **attendanceChanges**: Members who arrived late, left early, or were absent for this decision's vote. Look in "Προσελεύσεις – Αποχωρήσεις" sections, in the attendance preamble (e.g. "Ο κ. Χ απεχώρησε στην 286 ΑΚΣ", "προσήλθε κατά τη συζήτηση του 3ου θέματος"), and at the end of the document ("Κατά τη διαδικασία της ψηφοφορίας απουσίαζε ο κ. Χ"). Include the ${w.head} when the page says the ${w.head} arrived or left («${w.headArrival}»), with the name as printed. For each person, extract:
+10. **attendanceChanges**: Members who arrived late, left early, or were absent for this decision's vote. Look in "Προσελεύσεις – Αποχωρήσεις" sections, in the attendance preamble (e.g. "Ο κ. Χ απεχώρησε στην ${w.decisionRef}", "προσήλθε κατά τη συζήτηση του 3ου θέματος"), and at the end of the document ("Κατά τη διαδικασία της ψηφοφορίας απουσίαζε ο κ. Χ"). Include the ${w.head} when the page says the ${w.head} arrived or left («${w.headArrival}»), with the name as printed. For each person, extract:
    - "name": full name as printed
-   - "type": "arrival", "departure", or "absent_for_vote" (the document says the member was out of the room for THIS decision's vote — «απουσίαζε κατά τη διαδικασία της ψηφοφορίας», «απουσίαζαν από την αίθουσα κατά την ψήφιση του θέματος» — or for a range of decisions it names — «Εκτός αιθούσης στις με αρ. 31 – 40 ΑΔΣ»)
+   - "type": "arrival", "departure", or "absent_for_vote" (the document says the member was out of the room for THIS decision's vote — «απουσίαζε κατά τη διαδικασία της ψηφοφορίας», «απουσίαζαν από την αίθουσα κατά την ψήφιση του θέματος» — or for a range of decisions it names — «Εκτός αιθούσης στις με αρ. ${w.decisionRange}»)
    - "anchor": WHAT the document pins the change to. Copy the document; never convert one kind into another.
-     - "kind": "agenda_item" (a numbered item: "κατά τη συζήτηση του 3ου θέματος", "μετά το 1ο έκτακτο θέμα"); "decision_number" (a decision number: "στην 286 ΑΚΣ", "μετά την 230 απόφαση"); "phase" (a moment named without an item number: "pre_agenda" for anything before the agenda items — «πριν την έναρξη της ημερήσιας διάταξης», «κατά τις ερωτήσεις της προ ημερησίας», «μετά την ανάδειξη του Προεδρείου», «στην ανάγνωση των δια περιφοράς»; "out_of_agenda" for «κατά τη συζήτηση των θεμάτων εκτός ημερήσιας διάταξης»); "this_document" (for absent_for_vote about this decision; an absent_for_vote that names decision numbers is "decision_number"); "session_start" / "session_end" (arrived at the start or left at the end, nothing more specific)
+     - "kind": "agenda_item" (a numbered item: "κατά τη συζήτηση του 3ου θέματος", "μετά το 1ο έκτακτο θέμα"); "decision_number" (a decision number: "στην ${w.decisionRef}", "μετά την 230 απόφαση"); "phase" (a moment named without an item number: "pre_agenda" for anything before the agenda items — «πριν την έναρξη της ημερήσιας διάταξης», «κατά τις ερωτήσεις της προ ημερησίας», «μετά την ανάδειξη του Προεδρείου», «στην ανάγνωση των δια περιφοράς»; "out_of_agenda" for «κατά τη συζήτηση των θεμάτων εκτός ημερήσιας διάταξης»); "this_document" (for absent_for_vote about this decision; an absent_for_vote that names decision numbers is "decision_number"); "session_start" / "session_end" (arrived at the start or left at the end, nothing more specific)
      - "agendaItemIndex": the item number when kind is "agenda_item", else 0
      - "outOfAgenda": true when that item is ΕΚΤΑΚΤΟ / ΕΚΤΟΣ Η.Δ., else false
      - "decisionNumber": the number as printed (e.g. "286") when kind is "decision_number", else "". For a range, the first number («στις με αρ. 31 – 40» → "31")
      - "decisionNumberTo": the last number of a range («στις με αρ. 31 – 40» → "40"); "" when the page names one decision or kind is not "decision_number"
      - "phase": "pre_agenda" or "out_of_agenda" when kind is "phase", else "none". A printed clock time («ώρα 19:18») is never an anchor: use the item printed with it, or "session_start" when the sentence says only «κατά τη διάρκεια της συνεδρίασης».
-     - "timing": "before" ("πριν τη συζήτηση"), "during" ("κατά τη διάρκεια", "κατά τη συζήτηση", "στην 286 ΑΚΣ"), "after" ("μετά τη λήξη", "μετά το 5ο θέμα", "μετά την 230 ΑΚΣ"), or "none" when the kind carries no timing
+     - "timing": "before" ("πριν τη συζήτηση"), "during" ("κατά τη διάρκεια", "κατά τη συζήτηση", "στην ${w.decisionRef}"), "after" ("μετά τη λήξη", "μετά το 5ο θέμα", "μετά την ${w.laterDecisionRef}"), or "none" when the kind carries no timing
    - "rawText": the original sentence describing this change
    If no such statements exist, return an empty array.
 11. **discussionOrder**: When subjects were discussed out of the standard agenda order (e.g. "Προτάθηκε η αλλαγή σειράς συζήτησης", items reordered, or out-of-agenda items inserted between regular items), extract the full discussion sequence including both regular and out-of-agenda/emergency items. Each entry is an object with:
@@ -374,7 +392,7 @@ Extract the following information from the PDF:
    - "nonAgendaReason": "outOfAgenda" if this is an out-of-agenda/emergency item (ΕΚΤΑΚΤΟ ΘΕΜΑ, ΘΕΜΑ ΕΚΤΟΣ Η.Δ., etc.), null for regular agenda items (ΘΕΜΑ Η.Δ., τακτικό θέμα)
    - Return null if the subject/topic number cannot be determined. Return null when the page prints no item number for THIS decision; never infer one from position, from the decision number, or from a "1ο" in a heading that belongs to another item.
    - "subjectHeading" (a separate top-level field): the heading you read the number from, exactly as printed («ΘΕΜΑ 3ο», «1ο ΕΚΤΑΚΤΟ ΘΕΜΑ», «ΘΕΜΑ ΕΚΤΟΣ Η.Δ. 2ο»). Return "" when there is no such heading — a decision that prints only «Αριθμός Απόφασης 129/2026» and calls its item «το παρακάτω θέμα» has no heading and no item number.
-13. **mayorPresent**: Whether ${w.headWithTitle} was present at the session. This is usually stated in a narrative paragraph separate from the council member attendance list. Look for phrases like "Ο/Η ${w.headTitle} ... προσκλήθηκε νομίμως και παρέστη" or "Ο/Η ${w.headTitle} ... παρών/παρούσα" (present), or "Ο/Η ${w.headTitle} ... δεν ήταν παρών/παρούσα" or "απουσίαζε" (absent). Return an object with "present" (boolean) and "rawText" (the original sentence from the PDF describing the ${w.head}'s presence/absence). Return null if ${w.head} presence is not mentioned.
+13. **mayorPresent**: Whether ${w.headWithTitle} was present at the session. ${w.headPresence} Return an object with "present" (boolean) and "rawText" (the original sentence from the PDF describing the ${w.head}'s presence/absence). Return null if ${w.head} presence is not mentioned.
 14. **incomplete**: Set to true ONLY if the document appears physically truncated — i.e. you can see attendance lists and preamble but the decision section starting with "ΑΠΟΦΑΣΙΖΕΙ" is not present because the provided pages end before reaching it. Set to false if you can see the "ΑΠΟΦΑΣΙΖΕΙ" section, even if some fields within it (like the vote result phrase) are missing or unclear. Missing data in a complete document is a data quality issue, not truncation.
 
 15. **presidedBy**: When the page says someone presided over the session in place of the ${w.head} or the president (${w.presidedExamples}), return {"name": the full name as printed, "rawText": the sentence}. Presiding means chairing the meeting (προήδρευσε, προεδρεύων, προεδρεύοντος). A deputy standing in for the absent ${w.head} in the ${w.head}'s capacity (${w.deputyStandIn}) is NOT presiding unless the page also says he chaired; the session's usual president still presides. Otherwise {"name": "", "rawText": ""}.
