@@ -352,6 +352,7 @@ program
     .option('-s, --subjects-file <file>', 'JSON file (export format or subjects array)')
     .option('-O, --output-file <file>', 'Output file for the result')
     .option('--test', 'Use test subjects (for quick testing)')
+    .option('--region', 'The authority is a region, not a municipality')
     .action(async (options: {
         meetingDate?: string;
         orgUid?: string;
@@ -359,6 +360,7 @@ program
         subjectsFile?: string;
         outputFile?: string;
         test?: boolean;
+        region?: boolean;
     }) => {
         let subjects: Array<{ subjectId: string; name: string }>;
         let meetingDate = options.meetingDate;
@@ -482,6 +484,7 @@ program
                     meetingDate,
                     diavgeiaUid: orgUid,
                     diavgeiaUnitIds: unitIds,
+                    authorityType: authorityOption(options.region),
                     people: [], // CLI: no people for extraction
                     subjects: subjects.map((s: { subjectId: string; name: string; agendaItemIndex?: number | null; existingDecision?: { ada?: string; decisionTitle: string; pdfUrl: string } }) => ({
                         ...s,

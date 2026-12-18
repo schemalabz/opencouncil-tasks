@@ -942,7 +942,10 @@ export interface PollDecisionsRequest extends TaskRequest {
      * that share one unit (Athens publishes 7 communities under `84655`).
      */
     diavgeiaUnitIds?: string[];
-    mayorId?: string; // Person ID of the city mayor, for presence extraction
+    /** The kind of the authority. A request with none is a municipality's. */
+    authorityType?: AuthorityType;
+    /** Person ID of the head of the authority (the mayor, or the regional governor of a region), for presence extraction. */
+    mayorId?: string;
     forceExtract?: boolean; // Skip extraction cache and reprocess all PDFs
     /**
      * Missing = extract, as before. `false` = find and link decisions only: the

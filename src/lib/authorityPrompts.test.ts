@@ -156,6 +156,12 @@ describe("the prompts of a region", () => {
         "summarize: subject description": () => getSubjectDescriptionSystemPrompt("Περιφερειακό Συμβούλιο", "el", "region"),
         "the importance guidelines of an agenda": () => importanceGuidelines("agenda", "region"),
         "the importance guidelines of a debate": () => importanceGuidelines("debate", "region"),
+        "pollDecisions: the resolver": () => resolverSystemPrompt("region"),
+        "pollDecisions: the gap resolver": () => gapResolverSystemPrompt("region"),
+        "pollDecisions: the reading of a document": () => readingSystemPrompt("region"),
+        "pollDecisions: the extraction of a decision": () => extractionSystemPrompt("region"),
+        "pollDecisions: the user prompt of an extraction": () => extractionUserPrompt("Μαρία Παππά", "Το σώμα ψηφίζει ονομαστικά.", "region"),
+        "pollDecisions: the matching of names": () => memberMatchSystemPrompt("region"),
         "summarize: subject merge": () => getMergeSubjectsSystemPrompt("region"),
         "processAgenda: system prompt": () => getAgendaSystemPrompt("el", "region"),
         "processAgenda: user prompt": () => getAgendaUserPrompt({ kind: "pdf", base64: "" }, regionAgendaRequest),
@@ -230,6 +236,18 @@ describe("the prompts of a region", () => {
         expect(importanceGuidelines("agenda", "region")).not.toContain("Υπήρξε πραγματική διαφωνία");
         expect(prompts["summarize: subject description"]()).toContain("προς τους πολίτες της περιφέρειας");
         expect(prompts["processAgenda: system prompt"]()).toContain("περιφερειακή ενότητα");
+    });
+
+    it("reads the decisions of a region as a regional council's", () => {
+        expect(prompts["pollDecisions: the resolver"]()).toContain("Greek regional council agenda subjects");
+        expect(prompts["pollDecisions: the reading of a document"]()).toContain("ΑΠΟΦΑΣΗ ΠΕΡΙΦΕΡΕΙΑΡΧΗ");
+        expect(prompts["pollDecisions: the reading of a document"]()).toContain('"ΠΕΡΙΦΕΡΕΙΑΚΟ ΣΥΜΒΟΥΛΙΟ"');
+        const extraction = prompts["pollDecisions: the extraction of a decision"]();
+        expect(extraction).toContain("ΣΥΝΘΕΣΗ ΠΕΡΙΦΕΡΕΙΑΚΟΥ ΣΥΜΒΟΥΛΙΟΥ");
+        expect(extraction).toContain("**mayorPresent**: Whether the regional governor (Περιφερειάρχης/Περιφερειάρχη) was present");
+        expect(extraction).toContain("«προεδρεύοντος του Αντιπεριφερειάρχη κ. Χ»");
+        expect(prompts["pollDecisions: the user prompt of an extraction"]()).toContain("The regional governor (Περιφερειάρχης) is: Μαρία Παππά");
+        expect(extractionSystemPrompt()).toContain("**mayorPresent**: Whether the city mayor (Δήμαρχος/Δήμαρχο) was present");
     });
 
     it("gives the kinds of a region meeting with no article of the municipal Code", () => {

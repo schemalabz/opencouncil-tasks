@@ -849,6 +849,46 @@ describe("pollDecisions - candidates of this meeting", () => {
     });
 });
 
+describe("pollDecisions - the kind of the authority", () => {
+    it("a region's request reaches the reader, the resolver and the extraction; a municipality's names no kind", async () => {
+        mockSearchAll.mockReturnValue(asyncIter([makeDecision({ ada: "ADA-R1", subject: "Έγκριση προϋπολογισμού 2026" })]));
+        mockAiChat.mockResolvedValueOnce({
+            result: { matches: [{ subjectId: "subA", ada: "ADA-R1", confidence: "high", reasoning: "Title matches" }], reassignments: [], unmatched: [] },
+            usage: noUsage,
+        });
+
+        await pollDecisions(
+            makeRequest({
+                authorityType: "region",
+                people: [{ id: "p1", name: "Μαρία Ιωάννου" }],
+                subjects: [{ subjectId: "subA", name: "Έγκριση προϋπολογισμού 2026", agendaItemIndex: 1 }],
+            }),
+            noopProgress,
+        );
+
+        expect(mockReadDecision).toHaveBeenCalledWith(expect.any(String), { authorityType: "region" });
+        expect(mockAiChat.mock.calls[0][0].systemPrompt).toContain("Greek regional council agenda subjects");
+        expect(mockExtractDecisions.mock.calls[0][6]).toBe("region");
+
+        vi.clearAllMocks();
+        mockSearchAll.mockReturnValue(asyncIter([makeDecision({ ada: "ADA-M1", subject: "Έγκριση προϋπολογισμού 2026" })]));
+        mockAiChat.mockResolvedValueOnce({
+            result: { matches: [{ subjectId: "subA", ada: "ADA-M1", confidence: "high", reasoning: "Title matches" }], reassignments: [], unmatched: [] },
+            usage: noUsage,
+        });
+        await pollDecisions(
+            makeRequest({
+                people: [{ id: "p1", name: "Μαρία Ιωάννου" }],
+                subjects: [{ subjectId: "subA", name: "Έγκριση προϋπολογισμού 2026", agendaItemIndex: 1 }],
+            }),
+            noopProgress,
+        );
+        expect(mockReadDecision).toHaveBeenCalledWith(expect.any(String), { authorityType: undefined });
+        expect(mockAiChat.mock.calls[0][0].systemPrompt).toContain("Greek municipal council agenda subjects");
+        expect(mockExtractDecisions.mock.calls[0][6]).toBeUndefined();
+    });
+});
+
 describe("pollDecisions - extraction gate", () => {
     const matchedRequest = () =>
         makeRequest({

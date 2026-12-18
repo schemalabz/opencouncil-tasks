@@ -1,6 +1,6 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { addUsage, NO_USAGE } from '../../lib/ai.js';
-import { ExtractedDecisionResult } from '../../types.js';
+import { AuthorityType, ExtractedDecisionResult } from '../../types.js';
 import {
     extractDecisionFromPdf,
     RawExtractedDecision,
@@ -51,6 +51,8 @@ export async function extractDecisionsFromPdfs(
     skipCache?: boolean,
     /** The body's conventions as sentences for the prompt (rendered by opencouncil from its glossary). */
     hints?: string | null,
+    /** The kind of the authority; a municipality when absent. */
+    authorityType?: AuthorityType,
 ): Promise<ExtractionPipelineResult> {
     const taskStart = Date.now();
     const warnings: string[] = [];
@@ -83,7 +85,7 @@ export async function extractDecisionsFromPdfs(
                 console.log(`  URL: ${pdfUrl}`);
 
                 const pdfStart = Date.now();
-                const { result: raw, usage: pdfUsage, fromCache, warnings: readWarnings = [] } = await extractDecisionFromPdf(pdfUrl, mayorName, skipCache, hints ?? undefined);
+                const { result: raw, usage: pdfUsage, fromCache, warnings: readWarnings = [] } = await extractDecisionFromPdf(pdfUrl, mayorName, skipCache, hints ?? undefined, authorityType);
                 const elapsed = ((Date.now() - pdfStart) / 1000).toFixed(1);
 
                 console.log(`  Excerpt: ${raw.decisionExcerpt?.length ?? 0} chars`);
@@ -150,7 +152,7 @@ export async function extractDecisionsFromPdfs(
     // Step 2: LLM fallback for remaining unmatched
     if (step1Unmatched.length > 0) {
         try {
-            const llmResult = await llmMatchMembers(step1Unmatched, people);
+            const llmResult = await llmMatchMembers(step1Unmatched, people, authorityType);
             totalUsage = addUsage(totalUsage, llmResult.usage);
             for (const { name, personId } of llmResult.matched) {
                 nameToPersonId.set(name, personId);
