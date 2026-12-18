@@ -2,9 +2,10 @@
 
 /**
  * The words of a municipality. A whole word for «δήμος» and for "city", because
- * «δημόσιος», «ΔΗΜΟΣΙΕΥΣΗ» and "capacity" are not about a municipality.
+ * «δημόσιος», «ΔΗΜΟΣΙΕΥΣΗ» and "capacity" are not about a municipality. The
+ * abbreviations are the municipal decision numbers (ΑΔΣ, ΑΚΣ, Α.Δ.Σ.).
  */
-const MUNICIPAL_WORDS = /(?<!\p{L})δ[ηή]μ(ος|ου|ο|οι|ων|ους)(?!\p{L})|δημοτικ|δ[ηή]μ[αά]ρχ|municipal|mayor|(?<!\p{L})city(?!\p{L})/giu;
+const MUNICIPAL_WORDS = /(?<!\p{L})δ[ηή]μ(ος|ου|ο|οι|ων|ους)(?!\p{L})|δημοτικ|δημότ|δ[ηή]μ[αά]ρχ|municipal|mayor|(?<!\p{L})city(?!\p{L})|(?<!\p{L})(ΑΔΣ|ΑΚΣ|Α\.Δ\.Σ\.?)(?!\p{L})/giu;
 
 /**
  * The text that stays municipal on purpose (schemalabz/opencouncil-tasks#124):
