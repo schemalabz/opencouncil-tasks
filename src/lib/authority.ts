@@ -67,6 +67,8 @@ export interface AuthorityTerms {
         deputyTitle: string;
         /** «ΑΝΤΙΔΗΜΑΡΧΟΣ». */
         deputyUpper: string;
+        /** «τους δημότες»: the people a notification goes to, in the accusative. */
+        residentsAccusative: string;
     };
     en: {
         /** The label of the line that gives the name of the authority: "City: Χαλάνδρι". */
@@ -105,6 +107,7 @@ const AUTHORITY_TERMS: Record<AuthorityType, AuthorityTerms> = {
             deputy: 'αντιδήμαρχος',
             deputyTitle: 'Αντιδήμαρχος',
             deputyUpper: 'ΑΝΤΙΔΗΜΑΡΧΟΣ',
+            residentsAccusative: 'τους δημότες',
         },
         en: {
             label: 'City',
@@ -134,6 +137,7 @@ const AUTHORITY_TERMS: Record<AuthorityType, AuthorityTerms> = {
             deputy: 'αντιπεριφερειάρχης',
             deputyTitle: 'Αντιπεριφερειάρχης',
             deputyUpper: 'ΑΝΤΙΠΕΡΙΦΕΡΕΙΑΡΧΗΣ',
+            residentsAccusative: 'τους πολίτες της περιφέρειας',
         },
         en: {
             label: 'Region',

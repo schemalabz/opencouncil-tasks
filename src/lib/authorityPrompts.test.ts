@@ -153,6 +153,9 @@ describe("the prompts of a region", () => {
             authorityType: "region",
         }),
         "summarize: speaker contributions": () => getSpeakerContributionsSystemPrompt("Περιφερειακό Συμβούλιο", "el", "region"),
+        "summarize: subject description": () => getSubjectDescriptionSystemPrompt("Περιφερειακό Συμβούλιο", "el", "region"),
+        "the importance guidelines of an agenda": () => importanceGuidelines("agenda", "region"),
+        "the importance guidelines of a debate": () => importanceGuidelines("debate", "region"),
         "summarize: subject merge": () => getMergeSubjectsSystemPrompt("region"),
         "processAgenda: system prompt": () => getAgendaSystemPrompt("el", "region"),
         "processAgenda: user prompt": () => getAgendaUserPrompt({ kind: "pdf", base64: "" }, regionAgendaRequest),
@@ -213,6 +216,20 @@ describe("the prompts of a region", () => {
         expect(prompts["summarize: batch processing"]()).toContain("«Οδός Κύπρου 12, Λάρισα»");
         expect(prompts["processAgenda: system prompt"]()).toContain("«Οδός Κύπρου 12, Λάρισα»");
         expect(getAgendaSystemPrompt("el")).toContain("ΜΗΝ προσθέτεις πόλη, περιοχή ή χώρα");
+    });
+
+    it("judges the importance of a subject with the rules of a region", () => {
+        for (const when of ["agenda", "debate"] as const) {
+            const region = importanceGuidelines(when, "region");
+            expect(region).not.toEqual(importanceGuidelines(when));
+            expect(region).toContain('το "doNotNotify" είναι η συνηθισμένη τιμή');
+            expect(region).toContain("περιφερειακή ενότητα");
+            expect(importanceGuidelines(when)).not.toContain("περιφερειακή ενότητα");
+        }
+        expect(importanceGuidelines("debate", "region")).toContain("Υπήρξε πραγματική διαφωνία");
+        expect(importanceGuidelines("agenda", "region")).not.toContain("Υπήρξε πραγματική διαφωνία");
+        expect(prompts["summarize: subject description"]()).toContain("προς τους πολίτες της περιφέρειας");
+        expect(prompts["processAgenda: system prompt"]()).toContain("περιφερειακή ενότητα");
     });
 
     it("gives the kinds of a region meeting with no article of the municipal Code", () => {
