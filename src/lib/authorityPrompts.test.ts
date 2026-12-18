@@ -2,13 +2,17 @@ import { describe, it, expect, vi } from "vitest";
 
 vi.mock("./ai.js", () => ({ aiChat: vi.fn(), addUsage: vi.fn(), NO_USAGE: {}, NO_USAGE_STATS: {} }));
 
-import { getBatchProcessingSystemPrompt, getSpeakerContributionsSystemPrompt } from "../tasks/summarize/prompts.js";
+import { getBatchProcessingSystemPrompt, getSpeakerContributionsSystemPrompt, getSubjectDescriptionSystemPrompt } from "../tasks/summarize/prompts.js";
 import { getMergeSubjectsSystemPrompt } from "../tasks/summarize/mergeSubjects.js";
 import { getSystemPrompt as getAgendaSystemPrompt, getUserPrompt as getAgendaUserPrompt } from "../tasks/processAgenda.js";
 import { buildSystemPrompt as buildFixSystemPrompt, buildUserPrompt as buildFixUserPrompt } from "../tasks/fixTranscript.js";
 import { meetingsOnlySystemPrompt } from "./agendaMeetingRecord.js";
 import { buildSubjectContextPrompts } from "./claudeSearch.js";
+import { importanceGuidelines } from "./importanceGuidelines.js";
 import { municipalWordsIn } from "./municipalWords.js";
+import { gapResolverSystemPrompt, resolverSystemPrompt } from "../tasks/pollDecisions.js";
+import { readingSystemPrompt } from "../tasks/utils/readDecisionDocument.js";
+import { extractionSystemPrompt, extractionUserPrompt, memberMatchSystemPrompt } from "../tasks/utils/decisionPdfExtraction.js";
 import { buildSystemPrompt as buildSpeakerSystemPrompt, buildUserPrompt as buildSpeakerUserPrompt } from "./speakerIdentification.js";
 import type { ProcessAgendaRequest, RosterPerson } from "../types.js";
 
@@ -51,6 +55,35 @@ describe("the prompts of a municipality", () => {
 
     it("summarize: subject merge", () => {
         expect(getMergeSubjectsSystemPrompt()).toMatchSnapshot();
+    });
+
+    it("summarize: subject description", () => {
+        expect(getSubjectDescriptionSystemPrompt("Δημοτικό Συμβούλιο", "el")).toMatchSnapshot();
+        expect(getSubjectDescriptionSystemPrompt()).toMatchSnapshot();
+    });
+
+    it("the importance guidelines", () => {
+        expect(importanceGuidelines("agenda")).toMatchSnapshot();
+        expect(importanceGuidelines("debate")).toMatchSnapshot();
+    });
+
+    it("pollDecisions: the resolvers", () => {
+        expect(resolverSystemPrompt()).toMatchSnapshot();
+        expect(gapResolverSystemPrompt()).toMatchSnapshot();
+    });
+
+    it("pollDecisions: the reading of a document", () => {
+        expect(readingSystemPrompt()).toMatchSnapshot();
+    });
+
+    it("pollDecisions: the extraction of a decision", () => {
+        expect(extractionSystemPrompt()).toMatchSnapshot();
+        expect(extractionUserPrompt("Μαρία Παππά", "Το σώμα ψηφίζει ονομαστικά.")).toMatchSnapshot();
+        expect(extractionUserPrompt(undefined, undefined)).toMatchSnapshot();
+    });
+
+    it("pollDecisions: the matching of names", () => {
+        expect(memberMatchSystemPrompt()).toMatchSnapshot();
     });
 
     it("processAgenda: system prompt", () => {

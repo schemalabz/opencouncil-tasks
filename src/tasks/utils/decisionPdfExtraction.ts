@@ -272,7 +272,9 @@ export interface RawExtractedDecision {
 
 // --- PDF parsing with Claude ---
 
-const EXTRACTION_SYSTEM_PROMPT = `You are a document parser for Greek municipal council decision PDFs (Αποφάσεις Δημοτικού Συμβουλίου).
+/** The system prompt of the extraction of a decision document, whole or in part. */
+export function extractionSystemPrompt(): string {
+    return `You are a document parser for Greek municipal council decision PDFs (Αποφάσεις Δημοτικού Συμβουλίου).
 
 Extract the following information from the PDF:
 
@@ -330,6 +332,7 @@ Extract the following information from the PDF:
 18. **decisionAttendance**: Some bodies print, AFTER the decision text, the members present for THIS decision: a list headed ΤΑ ΜΕΛΗ / ΠΑΡΟΝΤΑ ΜΕΛΗ. Return {"present": the names in that list, "rawText": the heading and its first line}. A list of who had LEFT (ΑΠΟΧΩΡΗΣΑΝΤΕΣ) is not a present list: never put its names in "present". When the page prints no such list, return {"present": [], "rawText": ""}. Never copy the opening roll call (ΠΑΡΟΝΤΕΣ/ΣΥΝΘΕΣΗ at the top) here, and never remove anyone from presentMembers because of this list.
 
 If a field cannot be found, use empty array for lists, empty string for text, and null where indicated.`;
+}
 // The output shape itself is not described here — it is enforced by
 // EXTRACTION_OUTPUT_SCHEMA via structured outputs, so the prompt only needs
 // the field-finding guidance above.
@@ -554,22 +557,9 @@ const MEMBER_MATCH_SCHEMA = {
     additionalProperties: false,
 };
 
-/**
- * Step 2: LLM fallback for names that couldn't be matched by token-sort.
- * Sends unmatched names + available people to haiku for semantic matching.
- */
-export async function llmMatchMembers(
-    unmatchedNames: string[],
-    availablePeople: PersonForMatching[],
-): Promise<{ matched: { name: string; personId: string }[]; stillUnmatched: string[]; usage: Anthropic.Messages.Usage }> {
-    if (unmatchedNames.length === 0 || availablePeople.length === 0) {
-        return { matched: [], stillUnmatched: unmatchedNames, usage: { ...NO_USAGE } };
-    }
-
-    console.log(`  LLM matching ${unmatchedNames.length} unmatched names against ${availablePeople.length} people`);
-
-    const { result: response, usage } = await aiChat<{ matches: { name: string; personId: string | null }[] }>({
-        systemPrompt: `You are a Greek name matcher for municipal council members.
+/** The system prompt of the matcher of printed names to the people of the meeting. */
+export function memberMatchSystemPrompt(): string {
+    return `You are a Greek name matcher for municipal council members.
 
 Match each name from "unmatchedNames" to its corresponding person from "availablePeople".
 Names may differ in:
@@ -588,7 +578,25 @@ Rules:
 - "name" must be the EXACT string from unmatchedNames
 - "personId" must be an id from availablePeople, or null if no match
 - When the surname matches exactly, match confidently even if the first name differs significantly (it's almost certainly a diminutive)
-- The same personId may be returned for several names. "unmatchedNames" is collected across every document of one meeting, and two documents often spell the same member differently`,
+- The same personId may be returned for several names. "unmatchedNames" is collected across every document of one meeting, and two documents often spell the same member differently`;
+}
+
+/**
+ * Step 2: LLM fallback for names that couldn't be matched by token-sort.
+ * Sends unmatched names + available people to haiku for semantic matching.
+ */
+export async function llmMatchMembers(
+    unmatchedNames: string[],
+    availablePeople: PersonForMatching[],
+): Promise<{ matched: { name: string; personId: string }[]; stillUnmatched: string[]; usage: Anthropic.Messages.Usage }> {
+    if (unmatchedNames.length === 0 || availablePeople.length === 0) {
+        return { matched: [], stillUnmatched: unmatchedNames, usage: { ...NO_USAGE } };
+    }
+
+    console.log(`  LLM matching ${unmatchedNames.length} unmatched names against ${availablePeople.length} people`);
+
+    const { result: response, usage } = await aiChat<{ matches: { name: string; personId: string | null }[] }>({
+        systemPrompt: memberMatchSystemPrompt(),
         userPrompt: JSON.stringify({
             unmatchedNames,
             availablePeople: availablePeople.map(p => ({ id: p.id, name: p.name })),
@@ -1023,7 +1031,7 @@ export function withDefaults(raw: RawExtractedDecision): RawExtractedDecision {
 /** One extraction call over a PDF, whole or in part. */
 function readPdfPart(userPrompt: string, documentBase64: string, label: string, schema: typeof PARTIAL_READ_OUTPUT_SCHEMA | typeof EXTRACTION_OUTPUT_SCHEMA = EXTRACTION_OUTPUT_SCHEMA): Promise<ResultWithUsage<RawLlmExtraction>> {
     return aiChat<RawLlmExtraction>({
-        systemPrompt: EXTRACTION_SYSTEM_PROMPT,
+        systemPrompt: extractionSystemPrompt(),
         userPrompt,
         documentBase64,
         outputFormat: { type: 'json_schema', schema },
@@ -1047,6 +1055,18 @@ function continuationPagesNote(pageIndices: number[], totalPages: number, frontP
     return `Note: You are seeing ${pages} of a ${totalPages}-page document. The text of ${decision} was read from pages 1-${frontPages}, which end before its closing block does; these pages start at page ${frontPages}. From these pages report only that closing block: the whole list of members present for this decision (ΤΑ ΜΕΛΗ) as these pages print it, every named vote or declaration, members absent for this decision's vote or who left before it, and the decision number if these pages print it. Return "" for decisionExcerpt and references, and set "incomplete" to false. If these pages belong to another document (an attached decision of another body, a study, a table), return empty lists and "" or null for every field. Set "closingBlockContinues" to true if the closing block still continues past page ${pageIndices[pageIndices.length - 1] + 1}.`;
 }
 
+/** The user prompt of an extraction: the task, the head of the authority when the request names one, and the body's conventions. */
+export function extractionUserPrompt(mayorName: string | undefined, hints: string | undefined): string {
+    const userPromptParts = ['Extract the required information from this Greek municipal council decision PDF.'];
+    if (mayorName) {
+        userPromptParts.push(`The city mayor is: ${mayorName}`);
+    }
+    if (hints) {
+        userPromptParts.push(hints);
+    }
+    return userPromptParts.join('\n');
+}
+
 export async function extractDecisionFromPdf(pdfUrl: string, mayorName?: string, skipCache?: boolean, hints?: string): Promise<ResultWithUsage<RawExtractedDecision> & { fromCache: boolean; warnings?: DecisionWarning[] }> {
     if (skipCache) return withoutCacheReads(() => extractDecisionFromPdf(pdfUrl, mayorName, false, hints));
     const out = await extractUncached(pdfUrl, mayorName, hints);
@@ -1060,14 +1080,7 @@ async function extractUncached(pdfUrl: string, mayorName: string | undefined, hi
     const srcDoc = await PDFDocument.load(pdfBuffer);
     const totalPages = srcDoc.getPageCount();
 
-    const userPromptParts = ['Extract the required information from this Greek municipal council decision PDF.'];
-    if (mayorName) {
-        userPromptParts.push(`The city mayor is: ${mayorName}`);
-    }
-    if (hints) {
-        userPromptParts.push(hints);
-    }
-    const userPrompt = userPromptParts.join('\n');
+    const userPrompt = extractionUserPrompt(mayorName, hints);
 
     // Small PDFs: send the whole thing in one call
     if (totalPages <= SMALL_PDF_THRESHOLD) {
