@@ -5,15 +5,22 @@ import { getSubjectDescriptionSystemPrompt } from "./prompts.js";
 import { extractAndGroupUtterances, formatDiscussion } from "./speakerContributions.js";
 import { CompressedTranscript, ExtractedUtterances, SubjectInProgress, UtteranceStatus } from "./types.js";
 
+/** The ids a description may link to, by reference type. A type absent here is never a link. */
+export type AllowedReferences = Readonly<Record<'UTTERANCE' | 'PERSON', ReadonlySet<string>>>;
+
 /**
- * Keeps only references a reader can follow: a link to an utterance tagged to this subject. A
- * link to any other utterance keeps its text and loses the link, and a reference written outside
- * link syntax («…» (REF:UTTERANCE:x)) is dropped.
+ * Keeps only references a reader can follow: a link whose type is allowed and whose id the model
+ * was given for that type. Any other link keeps its text and loses the link: an utterance of
+ * another subject, a person the model named instead of giving the id («[Α](REF:PERSON:Α Β)», which
+ * markdown cannot parse), a party (the step is given no party ids). A reference written outside
+ * link syntax («…» (REF:UTTERANCE:x)) is dropped. An id ends at a parenthesis or a line break, so
+ * a reference the model left unclosed cannot take the prose after it.
  */
-export function sanitizeReferences(description: string, utteranceIds: ReadonlySet<string>): string {
+export function sanitizeReferences(description: string, allowed: AllowedReferences): string {
     return description
-        .replace(/\[([^\]]*)\]\(REF:UTTERANCE:([^)\s]+)\)/g, (link, text: string, id: string) => (utteranceIds.has(id) ? link : text))
-        .replace(/(?<!\])\s*\(REF:[A-Z]+:[^)\s]+\)/g, '');
+        .replace(/\[([^\]]*)\]\(REF:([A-Z]+):([^()\n]*)\)/g, (link, text: string, type: string, id: string) =>
+            (type in allowed && allowed[type as keyof AllowedReferences].has(id) ? link : text))
+        .replace(/(?<!\])\s*\(REF:[A-Z]+:[^()\n]*\)/g, '');
 }
 
 const TYPE_LABEL: Record<SubjectInProgress['type'], string> = {
@@ -34,7 +41,7 @@ export type SubjectFacts = {
     introducedBy: string | null;
     /** Names of the subjects discussed together with this one, under it. */
     jointWith: string[];
-    /** One line per person who spoke, in order of first speech: name, role, party. */
+    /** One line per person who spoke, in order of first speech: name, person id when there is one, role, party. */
     speakers: string[];
     /** The text the agenda task wrote for an agenda item before the meeting. */
     agendaText?: string;
@@ -44,7 +51,8 @@ export type SubjectFacts = {
  * The facts of a subject that its speech does not state: who brought it, what was discussed with
  * it, and who each speaker is. A role and a party come from the meeting's people when the speaker
  * is one of them, and from the transcript otherwise (a guest or an unidentified voice has no
- * person record, and gets no more than the transcript says).
+ * person record, and gets no more than the transcript says). A speaker with a (compressed) person
+ * id gets it, listed among the people or not: it is the only thing a REF:PERSON link may carry.
  */
 export function subjectFacts(
     subject: SubjectInProgress,
@@ -69,7 +77,7 @@ export function subjectFacts(
             person?.partyHead ? 'επικεφαλής της παράταξης' : null,
             person?.memberOfMeetingBody === false ? 'όχι μέλος του οργάνου' : null,
         ].filter(Boolean);
-        speakers.push(`- ${u.speakerName}${known.length ? `: ${known.join(', ')}` : ''}`);
+        speakers.push(`- ${u.speakerName}${u.speakerId ? ` (id: ${u.speakerId})` : ''}${known.length ? `: ${known.join(', ')}` : ''}`);
     }
     const introducer = subject.introducedByPersonId;
     return {
@@ -97,7 +105,7 @@ export function describeSubjectPrompt(subject: SubjectInProgress, discussion: Ex
 Θέμα: ${subject.name}
 Είδος: ${place(subject)}${subject.locationText ? `\nΤοποθεσία: ${subject.locationText}` : ''}${facts.introducedBy ? `\n${subject.type === 'BEFORE_AGENDA' ? 'Το έθεσε' : 'Εισηγητής'}: ${facts.introducedBy}` : ''}${facts.jointWith.length ? `\nΣυζητήθηκε μαζί με: ${facts.jointWith.map(n => `«${n}»`).join(', ')}` : ''}${facts.agendaText ? `\n\nΑΠΟ ΤΗΝ ΗΜΕΡΗΣΙΑ ΔΙΑΤΑΞΗ (γράφτηκε πριν από τη συνεδρίαση):\n${facts.agendaText}` : ''}
 
-ΟΣΟΙ ΜΙΛΗΣΑΝ (με τη σειρά που πήραν πρώτη φορά τον λόγο):
+ΟΣΟΙ ΜΙΛΗΣΑΝ (με τη σειρά που πήραν πρώτη φορά τον λόγο· το id δίπλα στο όνομα είναι για REF:PERSON):
 ${facts.speakers.join('\n')}
 
 Η ΣΥΖΗΤΗΣΗ:
@@ -146,7 +154,8 @@ export async function writeSubjectDescription(
         cacheSystemPrompt: true
     });
     const said = new Set(discussion.map(u => u.utteranceId));
-    const written = { ...result.result, description: sanitizeReferences(result.result.description.trim(), said) };
+    const spoke = new Set(discussion.flatMap(u => (u.speakerId ? [u.speakerId] : [])));
+    const written = { ...result.result, description: sanitizeReferences(result.result.description, { UTTERANCE: said, PERSON: spoke }).trim() };
     return { written, usage: result.usage, resolvedModel: result.resolvedModel, batchMode: result.batchMode };
 }
 

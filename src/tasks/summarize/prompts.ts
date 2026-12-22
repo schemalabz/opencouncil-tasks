@@ -10,9 +10,11 @@ import { formatTopicLabels } from "../../lib/promptUtils.js";
 import { AuthorityType, CityLanguage, TopicLabelInfo } from "../../types.js";
 
 /**
- * Markdown reference format instructions (used in multiple prompts)
+ * Markdown reference format instructions (used in multiple prompts). A prompt that gives the model
+ * no party ids passes `party: false`, so the instructions do not offer a REF:PARTY link.
  */
-export const MARKDOWN_REFERENCE_FORMAT_INSTRUCTIONS = `
+export function markdownReferenceFormatInstructions({ party }: { party: boolean }): string {
+    return `
 **ΜΟΡΦΗ ΚΕΙΜΕΝΟΥ - MARKDOWN ΜΕ REFERENCES**
 
 Το κείμενο πρέπει να είναι σε Markdown που υποστηρίζει:
@@ -29,8 +31,7 @@ export const MARKDOWN_REFERENCE_FORMAT_INSTRUCTIONS = `
 
 Τύποι references:
 - [κείμενο που αναφέρεται](REF:UTTERANCE:utteranceId) - σύνδεσμος σε συγκεκριμένο utterance
-- [όνομα συμβούλου](REF:PERSON:personId) - σύνδεσμος σε άτομο
-- [όνομα παράταξης](REF:PARTY:partyId) - σύνδεσμος σε παράταξη
+- [όνομα συμβούλου](REF:PERSON:personId) - σύνδεσμος σε άτομο${party ? '\n- [όνομα παράταξης](REF:PARTY:partyId) - σύνδεσμος σε παράταξη' : ''}
 
 **Πότε να βάζεις REF:UTTERANCE:**
 ✓ Άμεσα αποσπάσματα ή παραφράσεις
@@ -51,12 +52,13 @@ export const MARKDOWN_REFERENCE_FORMAT_INSTRUCTIONS = `
 
 **Σημαντικό:**
 - Το utteranceId στα REF:UTTERANCE: πρέπει να είναι ΑΚΡΙΒΩΣ το utteranceId από το input
-- Μπορείς να χρησιμοποιήσεις REF:PERSON: και REF:PARTY: όταν αναφέρεσαι σε άτομα/παρατάξεις
+- ${party ? 'Μπορείς να χρησιμοποιήσεις REF:PERSON: και REF:PARTY: όταν αναφέρεσαι σε άτομα/παρατάξεις' : 'Μπορείς να χρησιμοποιήσεις REF:PERSON: όταν αναφέρεσαι σε άτομα'}
 
 **ΚΡΙΣΙΜΟ - ΕΙΣΑΓΩΓΙΚΑ:**
 Η απάντηση είναι JSON, οπότε ο απλός χαρακτήρας " τερματίζει το κείμενο και ό,τι ακολουθεί χάνεται.
 Γράψε κάθε παράθεση με «…», σε όποια γλώσσα κι αν γράφεις: ΠΟΤΕ „…“, „…” ή "…".
 `;
+}
 
 /**
  * What a subject description is: its purpose, style, structure, when it carries references, and
@@ -289,7 +291,7 @@ name (2-8 λέξεις, απλή γλώσσα):
 
 ${descriptionRules(metadata.cityLanguage, true)}
 
-${MARKDOWN_REFERENCE_FORMAT_INSTRUCTIONS}
+${markdownReferenceFormatInstructions({ party: true })}
 
 locationText:
 - Συμπλήρωσε ΜΟΝΟ αν υπάρχει συγκεκριμένη τοποθεσία
@@ -521,7 +523,7 @@ export function getSpeakerContributionsSystemPrompt(administrativeBodyName?: str
 ΜΗΝ βάλεις references σε utterances άλλων ομιλητών.
 Μπορείς όμως να αναφέρεις περιγραφικά τι είπαν άλλοι (π.χ. "Απαντώντας στις ανησυχίες για το κόστος...")
 
-${MARKDOWN_REFERENCE_FORMAT_INSTRUCTIONS}
+${markdownReferenceFormatInstructions({ party: true })}
 
 **Πόσα references:**
 - Τουλάχιστον 2-3 utterance references ανά ομιλητή
@@ -630,7 +632,8 @@ ${descriptionRules(cityLanguage)}
 
 ${importanceGuidelines('debate')}
 
-${MARKDOWN_REFERENCE_FORMAT_INSTRUCTIONS}
+${markdownReferenceFormatInstructions({ party: false })}
+Για REF:PERSON χρησιμοποίησε ΜΟΝΟ το id που δίνεται δίπλα στο όνομα του ομιλητή στη λίστα «ΟΣΟΙ ΜΙΛΗΣΑΝ», ποτέ το όνομά του. Ομιλητής χωρίς id δεν παίρνει link.
 
 ΥΦΟΣ ΚΑΙ ΓΛΩΣΣΑ:
 ${TONE_RULES}${languageDirectiveSuffix(cityLanguage)}
