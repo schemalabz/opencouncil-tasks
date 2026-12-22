@@ -98,6 +98,18 @@ describe("createPipeline", () => {
         expect(cleanup).toHaveBeenCalledOnce();
     });
 
+    it("preserves recordings without creating an asset when skipMux is true", async () => {
+        const deps = createStubDeps();
+        const result = await createPipeline(deps)({ ...baseRequest, skipMux: true }, vi.fn());
+        expect(deps.createMuxAsset).not.toHaveBeenCalled();
+        expect(result).toMatchObject({
+            videoUrl: "https://cdn.example.com/video.mp4",
+            audioUrl: "https://cdn.example.com/audio-0.wav",
+            muxPlaybackId: null,
+            muxAssetId: null,
+        });
+    });
+
     it("happy path — returns correct shape and calls tasks in order", async () => {
         const deps = createStubDeps();
         const pipeline = createPipeline(deps);
