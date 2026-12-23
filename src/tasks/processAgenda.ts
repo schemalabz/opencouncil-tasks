@@ -569,7 +569,7 @@ export const getSystemPrompt = (cityLanguage: CityLanguage, authorityType?: Auth
     meetingIndex: number | null; // Η θέση (από 0) στο meetings της συνεδρίασης στην οποία ανήκει το θέμα. Όταν το έγγραφο καλεί μία συνεδρίαση, 0 σε όλα τα θέματα.
 };
 
-${importanceGuidelines('agenda')}
+${importanceGuidelines('agenda', authorityType)}
 
 ${AGENDA_ITEM_TITLE_RULES}
 
