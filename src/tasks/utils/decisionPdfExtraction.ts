@@ -9,6 +9,7 @@ import path from 'path';
 import { sameDecisionNumber } from './decisionNumberCompare.js';
 import type { DecisionWarning } from './decisionValidation.js';
 import { assertFetchableUrl } from '../../lib/fetchableUrl.js';
+import { abortableSleep, getTaskControl, throwIfCancelled } from '../../lib/taskControl.js';
 
 // --- PDF download ---
 
@@ -25,6 +26,56 @@ export function adaToPdfUrl(ada: string): string {
     return `https://diavgeia.gov.gr/doc/${encodeURIComponent(ada)}`;
 }
 
+const MAX_DOWNLOAD_TRIES = 6;
+const BASE_HOLD_MS = 5_000;
+const MAX_BACKOFF_MS = 60_000;
+/** The longest time that one download waits, over all its tries. */
+const MAX_DOWNLOAD_WAIT_MS = 3 * 60_000;
+/** Spreads the held downloads, so that they do not all come back in the same moment. */
+const RELEASE_SPREAD_MS = 5_000;
+
+// All tasks of this process share one address, and Diavgeia refused whole batches when
+// several polls ran at once (its limit is not published). So one refusal holds every
+// download from that host: if each download waited alone, the others would keep the host
+// at its limit.
+const heldUntil = new Map<string, number>();
+
+/** A `Retry-After` header as a wait from now: the header holds seconds or a date. */
+function retryAfterMs(header: string | null): number | undefined {
+    if (!header) return undefined;
+    const ms = /^\s*\d+\s*$/.test(header) ? Number(header) * 1000 : Date.parse(header) - Date.now();
+    return Number.isNaN(ms) ? undefined : ms;
+}
+
+/** Fetches, and tries again after a 429. Every other answer and every network error goes to the caller at once. */
+async function fetchWhenAdmitted(source: string, host: string): Promise<Response> {
+    let waitedMs = 0;
+    for (let tries = 1; ; tries++) {
+        // Another download can renew the hold during the wait, so look again after each one.
+        for (let holdMs; (holdMs = (heldUntil.get(host) ?? 0) - Date.now()) > 0 && waitedMs < MAX_DOWNLOAD_WAIT_MS;) {
+            const waitMs = Math.min(holdMs + Math.random() * RELEASE_SPREAD_MS, MAX_DOWNLOAD_WAIT_MS - waitedMs);
+            await abortableSleep(waitMs, getTaskControl()?.cancel.signal);
+            waitedMs += waitMs;
+            throwIfCancelled();
+        }
+
+        const response = await fetch(source);
+        if (response.status !== 429) return response;
+        await response.body?.cancel();
+
+        const askedMs = retryAfterMs(response.headers.get('retry-after'));
+        const leftMs = MAX_DOWNLOAD_WAIT_MS - waitedMs;
+        if (tries >= MAX_DOWNLOAD_TRIES || leftMs <= 0 || (askedMs ?? 0) > leftMs) {
+            const asked = askedMs === undefined ? '' : `, the host asks for a wait of ${Math.round(askedMs / 1000)}s`;
+            throw new Error(`Failed to download PDF from ${source}: HTTP ${response.status} ${response.statusText} (tries: ${tries}, waited ${Math.round(waitedMs / 1000)}s${asked})`);
+        }
+        // The floor keeps a `Retry-After: 0` from using all the tries at once.
+        const holdMs = Math.max(BASE_HOLD_MS, askedMs ?? Math.min(MAX_BACKOFF_MS, BASE_HOLD_MS * 2 ** (tries - 1)));
+        heldUntil.set(host, Math.max(heldUntil.get(host) ?? 0, Date.now() + holdMs));
+        console.log(`HTTP 429 for ${source} (try ${tries}/${MAX_DOWNLOAD_TRIES}): holding downloads from ${host} for ${Math.round(holdMs / 1000)}s`);
+    }
+}
+
 export async function downloadPdfAsBuffer(source: string): Promise<Buffer> {
     // Local file path
     if (localFilesAllowed && (source.startsWith('/') || source.startsWith('./') || source.startsWith('../'))) {
@@ -35,9 +86,9 @@ export async function downloadPdfAsBuffer(source: string): Promise<Buffer> {
         return buffer;
     }
 
-    assertFetchableUrl(source, 'pdfUrl');
+    const { host } = assertFetchableUrl(source, 'pdfUrl');
     console.log(`Downloading file from ${source}...`);
-    const response = await fetch(source);
+    const response = await fetchWhenAdmitted(source, host);
     if (!response.ok) {
         throw new Error(`Failed to download PDF from ${source}: HTTP ${response.status} ${response.statusText}`);
     }
