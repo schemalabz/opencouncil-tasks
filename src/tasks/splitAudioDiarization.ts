@@ -1,9 +1,8 @@
 import { Task } from "./pipeline.js";
 import fs from "fs";
 import path from "path";
-import cp from "child_process";
-import { ffmpegPath } from '../lib/ffmpegPath.js';
-import { childEnv } from '../lib/childEnv.js';
+import { runFfmpeg } from '../lib/childProcess.js';
+import { isCancellation } from '../lib/taskControl.js';
 import { Diarization } from "../types.js";
 import { formatTime } from "../utils.js";
 
@@ -189,51 +188,13 @@ export const buildFfmpegSplitArgs = (input: string, output: string, startTime?: 
 };
 
 // Helper function to promisify ffmpeg operations
-const ffmpegPromise = (input: string, output: string, startTime?: number, duration?: number): Promise<void> => {
-    return new Promise((resolve, reject) => {
-        // Ensure absolute paths
-        const absoluteInput = path.resolve(input);
-        const absoluteOutput = path.resolve(output);
+const ffmpegPromise = async (input: string, output: string, startTime?: number, duration?: number): Promise<void> => {
+    // Ensure absolute paths
+    const absoluteOutput = path.resolve(output);
+    const args = buildFfmpegSplitArgs(path.resolve(input), absoluteOutput, startTime, duration);
 
-        const args = buildFfmpegSplitArgs(absoluteInput, absoluteOutput, startTime, duration);
-
-        const ffmpegBin = ffmpegPath();
-        console.log(`Executing ffmpeg command: ${ffmpegBin} ${args.join(' ')}`);
-
-        const ffmpegProcess = cp.spawn(ffmpegBin, args, {
-            windowsHide: true,
-            stdio: ['pipe', 'pipe', 'pipe'],
-            env: childEnv(),
-        });
-
-        let stdoutData = '';
-        let stderrData = '';
-
-        ffmpegProcess.stdout.on('data', (data) => {
-            stdoutData += data.toString();
-        });
-
-        ffmpegProcess.stderr.on('data', (data) => {
-            stderrData += data.toString();
-        });
-
-        ffmpegProcess.on('close', (code) => {
-            if (code === 0) {
-                console.log(`FFmpeg process completed successfully for output: ${absoluteOutput}`);
-                resolve();
-            } else {
-                console.error(`FFmpeg process failed with code ${code}`);
-                console.error(`FFmpeg stdout (last 500 chars): ${stdoutData.slice(-500)}`);
-                console.error(`FFmpeg stderr (last 2000 chars): ${stderrData.slice(-2000)}`);
-                reject(new Error(`FFmpeg process exited with code ${code}`));
-            }
-        });
-
-        ffmpegProcess.on('error', (err) => {
-            console.error(`FFmpeg process error: ${err.message}`);
-            reject(err);
-        });
-    });
+    await runFfmpeg(args);
+    console.log(`FFmpeg process completed successfully for output: ${absoluteOutput}`);
 };
 
 async function retryFfmpeg(input: string, output: string, startTime?: number, duration?: number, maxRetries = 2): Promise<void> {
@@ -242,6 +203,7 @@ async function retryFfmpeg(input: string, output: string, startTime?: number, du
             await ffmpegPromise(input, output, startTime, duration);
             return;
         } catch (error) {
+            if (isCancellation(error)) throw error;
             console.error(`FFmpeg attempt ${attempt} failed:`, error);
             if (attempt === maxRetries) {
                 throw error;

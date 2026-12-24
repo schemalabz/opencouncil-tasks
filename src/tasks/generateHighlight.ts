@@ -22,6 +22,7 @@ import { renderAss } from '../lib/captions/assRenderer.js';
 import { ensureFonts, getFontsDir } from '../lib/captions/fonts.js';
 import type { UtteranceForCaptions, WordTiming } from '../lib/captions/types.js';
 import { getDataDir } from '../lib/dataDir.js';
+import { isCancellation } from '../lib/taskControl.js';
 
 const dataDir = getDataDir();
 
@@ -146,6 +147,7 @@ export const generateHighlight: Task<
       inputVideoWidth = res.width;
       inputVideoHeight = res.height;
     } catch (err) {
+      if (isCancellation(err)) throw err;
       console.warn(`⚠️ Failed to detect input video resolution, falling back to defaults: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
@@ -291,10 +293,13 @@ export const generateHighlight: Task<
       `highlights`,
       (_stage, progress) => partProgress(progressStart + progress * (progressRange / 100)),
       videoFilters
-    );
+    ).catch(err => {
+      if (assPath && isCancellation(err)) fs.rmSync(assPath, { force: true });
+      throw err;
+    });
 
     // Rendered successfully — the burned-in .ass is no longer needed.
-    // On failure the file is deliberately left in dataDir for debugging.
+    // On failure (not a cancel) the file is deliberately left in dataDir for debugging.
     if (assPath) {
       try { fs.unlinkSync(assPath); } catch { /* best effort */ }
     }

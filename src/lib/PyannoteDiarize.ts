@@ -3,6 +3,7 @@ import dotenv from 'dotenv';
 import { CallbackServer } from './CallbackServer.js';
 import { Diarization, DiarizationSpeaker, DiarizeResult, Voiceprint } from '../types.js';
 import { errorMessage } from './errorMessage.js';
+import { TaskCancelledError, getTaskControl, throwIfCancelled } from './taskControl.js';
 
 dotenv.config();
 type PyannoteResponse = {
@@ -181,14 +182,23 @@ export default class PyannoteDiarizer {
     }
 
     async identifySingle(audioUrl: string, voiceprints: Voiceprint[]): Promise<IdentifyResponse> {
+        throwIfCancelled();
         return new Promise((resolve, reject) => {
-            this.queue.push({
+            const request: IdentifyRequest = {
                 audioUrl,
                 voiceprints,
                 resolve,
                 reject,
                 scope: new AsyncResource('PyannoteIdentify'),
-            });
+            };
+            this.queue.push(request);
+            getTaskControl()?.cancel.signal.addEventListener('abort', () => {
+                const position = this.queue.indexOf(request);
+                // A request that has left the queue waits for its callback, which sees the abort itself
+                if (position === -1) return;
+                this.queue.splice(position, 1);
+                reject(new TaskCancelledError('Cancelled in the diarization queue'));
+            }, { once: true });
             this.processQueue();
         });
     }
@@ -209,7 +219,7 @@ export default class PyannoteDiarizer {
         // The clip's URL is public: whoever reads the log could fetch the person's voice.
         console.log('Generating voiceprint from an audio clip');
 
-        const { callbackPromise, url: webhookUrl } = await PyannoteDiarizer.callbackServer.getCallback<VoiceprintResponse>({ timeoutMinutes: 10 });
+        const { callbackPromise, url: webhookUrl } = await PyannoteDiarizer.callbackServer.getCallback<VoiceprintResponse>({ timeoutMinutes: 10, signal: getTaskControl()?.cancel.signal });
 
         let response: PyannoteResponse;
         try {
@@ -295,7 +305,7 @@ export default class PyannoteDiarizer {
     }
 
     private async identifySegment(audioUrl: string, voiceprints: Voiceprint[]): Promise<IdentifyResponse> {
-        const { callbackPromise, url: webhookUrl } = await PyannoteDiarizer.callbackServer.getCallback<IdentifyResponse>({ timeoutMinutes: 30 });
+        const { callbackPromise, url: webhookUrl } = await PyannoteDiarizer.callbackServer.getCallback<IdentifyResponse>({ timeoutMinutes: 30, signal: getTaskControl()?.cancel.signal });
 
         let response: PyannoteResponse;
 

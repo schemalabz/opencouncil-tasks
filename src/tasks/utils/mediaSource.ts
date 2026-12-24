@@ -270,7 +270,7 @@ export function ytDlpFailure(err: unknown, options: { proxy?: string; timeoutMs?
     const raw = (err ?? {}) as { message?: unknown; stderr?: unknown; code?: unknown; killed?: unknown; signal?: unknown };
     const clean = (text: string) => urlsToOrigins(options.proxy ? text.split(options.proxy).join('<proxy>') : text);
     const message = clean(typeof raw.message === 'string' ? raw.message : String(err));
-    // execFile errors carry the stderr and the code; ytdlp-nodejs rebuilds its failures
+    // execFile errors carry the stderr and the code; runYtDlp gives its failures
     // as plain messages, with the whole stderr after its prefix. Its code is null when a
     // signal stopped the process.
     const exited = /^yt-dlp exited with code (\d+|null): ([\s\S]*)$/.exec(message);

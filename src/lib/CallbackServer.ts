@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { randomUUID } from 'node:crypto';
 import dotenv from 'dotenv';
+import { TaskCancelledError } from './taskControl.js';
 
 dotenv.config();
 
@@ -44,22 +45,34 @@ export class CallbackServer {
         });
     }
 
-    public async getCallback<T>({ timeoutMinutes }: { timeoutMinutes: number }): Promise<{ callbackPromise: Promise<T>, url: string }> {
+    /** With a signal, an abort ends the wait: the promise rejects and a later callback gets a 404. */
+    public async getCallback<T>({ timeoutMinutes, signal }: { timeoutMinutes: number, signal?: AbortSignal }): Promise<{ callbackPromise: Promise<T>, url: string }> {
         const callbackId = randomUUID();
         const publicUrl = process.env.PUBLIC_URL || `http://localhost:${process.env.PORT || '3000'}`;
         const url = `${publicUrl}${this.path}/${callbackId}`;
 
         const callbackPromise = new Promise<T>((resolve, reject) => {
-            const timeout = setTimeout(() => {
+            const stopWaiting = () => {
+                clearTimeout(timeout);
+                signal?.removeEventListener('abort', onAbort);
                 this.callbacks.delete(callbackId);
+            };
+            const onAbort = () => {
+                stopWaiting();
+                reject(new TaskCancelledError('Cancelled while waiting for a callback'));
+            };
+            const timeout = setTimeout(() => {
+                stopWaiting();
                 reject(new Error('Callback timed out'));
             }, timeoutMinutes * 60 * 1000);
 
             this.callbacks.set(callbackId, (data: T) => {
-                clearTimeout(timeout);
-                this.callbacks.delete(callbackId);
+                stopWaiting();
                 resolve(data);
             });
+
+            if (signal?.aborted) onAbort();
+            else signal?.addEventListener('abort', onAbort, { once: true });
         });
         // A caller can fail before it awaits the promise (a job that did not
         // start), and the timeout then rejects it with nothing to handle it.
