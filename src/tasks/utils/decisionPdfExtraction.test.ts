@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 const { mockAiChat, NO_USAGE_MOCK, mockGetPageCount } = vi.hoisted(() => ({
     mockAiChat: vi.fn(),
@@ -35,6 +35,7 @@ vi.mock("pdf-lib", () => {
 });
 
 import {
+    downloadPdfAsBuffer,
     extractDecisionFromPdf,
     normalizeGreekName,
     tokenSortKey,
@@ -47,6 +48,7 @@ import {
     withDefaults,
     adoptLaterVoteNames, withClosingFacts, withContinuationFacts, normalizeExtraction } from './decisionPdfExtraction.js';
 import { PDFDocument } from 'pdf-lib';
+import { TaskCancelledError, newTaskControl, runWithTaskControl } from '../../lib/taskControl.js';
 import type { RawExtractedDecision, AttendanceAnchor } from './decisionPdfExtraction.js';
 import type { AttendanceAnchorKind, AttendancePhase } from '../../types.js';
 
@@ -60,6 +62,145 @@ const ARGOS_DISSENTERS: RawExtractedDecision['voteDetails'] = [
     { name: 'Χ. Πετσέλης', vote: 'AGAINST' }, { name: 'Π. Σκούφης', vote: 'AGAINST' }, { name: 'Ν. Δελής', vote: 'AGAINST' },
     { name: 'Ι. Αθανασόπουλος', vote: 'AGAINST' }, { name: 'Γ. Γρίβας', vote: 'PRESENT' },
 ];
+
+// --- downloadPdfAsBuffer tests ---
+
+describe('downloadPdfAsBuffer', () => {
+    const fetchMock = vi.fn<(url: string) => Promise<Response>>();
+    // The hold belongs to the host and outlives a test, so each test has its own host.
+    let host: string;
+    let hosts = 0;
+    let start: number;
+
+    const pdf = () => new Response('pdf');
+    const refused = (retryAfter?: string) => new Response('slow down', {
+        status: 429, statusText: 'Too Many Requests', headers: retryAfter === undefined ? {} : { 'retry-after': retryAfter },
+    });
+    /** The outcome as a value, so that a rejection during the timers is never unhandled. */
+    const outcome = (path: string) => downloadPdfAsBuffer(`https://${host}/${path}`).then(b => b.toString(), (e: Error) => e);
+    const elapsed = () => Date.now() - start;
+
+    beforeEach(() => {
+        vi.useFakeTimers();
+        vi.stubGlobal('fetch', fetchMock);
+        vi.spyOn(Math, 'random').mockReturnValue(0);
+        fetchMock.mockReset();
+        host = `host-${++hosts}.test`;
+        start = Date.now();
+    });
+
+    afterEach(() => {
+        vi.useRealTimers();
+        vi.unstubAllGlobals();
+        vi.mocked(Math.random).mockRestore();
+    });
+
+    it('tries again after a 429', async () => {
+        fetchMock.mockResolvedValueOnce(refused()).mockResolvedValueOnce(pdf());
+        const result = outcome('a');
+        await vi.advanceTimersByTimeAsync(4_999);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(await result).toBe('pdf');
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('gives up after the last try, with the status and the number of tries', async () => {
+        fetchMock.mockImplementation(async () => refused());
+        const result = outcome('a');
+        await vi.runAllTimersAsync();
+        expect(await result).toEqual(new Error(`Failed to download PDF from https://${host}/a: HTTP 429 Too Many Requests (tries: 6, waited 135s)`));
+        expect(fetchMock).toHaveBeenCalledTimes(6);
+        expect(elapsed()).toBe(135_000);
+    });
+
+    it.each([
+        ['seconds', () => '30', 30_000],
+        ['a date', () => new Date(Date.now() + 40_000).toUTCString(), 40_000],
+        ['zero, which gets the shortest wait', () => '0', 5_000],
+        ['text that is not a wait', () => 'soon', 5_000],
+    ])('reads Retry-After: %s', async (_name, header, waitMs) => {
+        vi.setSystemTime(start = 1_800_000_000_000);
+        fetchMock.mockResolvedValueOnce(refused(header())).mockResolvedValueOnce(pdf());
+        const result = outcome('a');
+        await vi.runAllTimersAsync();
+        expect(await result).toBe('pdf');
+        expect(elapsed()).toBe(waitMs);
+    });
+
+    it('fails at once when the host asks for a longer wait than a download may have', async () => {
+        fetchMock.mockResolvedValueOnce(refused('3600'));
+        expect(await outcome('a')).toEqual(new Error(`Failed to download PDF from https://${host}/a: HTTP 429 Too Many Requests (tries: 1, waited 0s, the host asks for a wait of 3600s)`));
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([404, 503])('does not try again after a %i', async status => {
+        fetchMock.mockResolvedValueOnce(new Response('', { status, statusText: 'No' }));
+        expect(await outcome('a')).toEqual(new Error(`Failed to download PDF from https://${host}/a: HTTP ${status} No`));
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+        ['before the answer', async () => { throw new TypeError('fetch failed'); }],
+        ['in the middle of the body', async () => new Response(new ReadableStream({ start: c => c.error(new TypeError('terminated')) }))],
+    ])('tries again when the connection breaks %s, and holds no other download', async (_name, broken) => {
+        fetchMock.mockImplementationOnce(broken).mockImplementation(async () => pdf());
+        const first = outcome('a');
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(await outcome('b')).toBe('pdf');
+        expect(elapsed()).toBe(1_000);
+        await vi.runAllTimersAsync();
+        expect(await first).toBe('pdf');
+        expect(elapsed()).toBe(5_000);
+    });
+
+    it('gives up on a broken connection after three tries, with the reason', async () => {
+        const down = new TypeError('fetch failed', { cause: new Error('connect ETIMEDOUT') });
+        fetchMock.mockRejectedValue(down);
+        const result = outcome('a');
+        await vi.runAllTimersAsync();
+        const error = await result as Error;
+        expect(error.message).toBe(`Failed to download PDF from https://${host}/a: fetch failed (connect ETIMEDOUT) (tries: 3, waited 15s)`);
+        expect(error.cause).toBe(down);
+        expect(fetchMock).toHaveBeenCalledTimes(3);
+    });
+
+    it('holds the other downloads from the host that refused, and no other host', async () => {
+        fetchMock.mockResolvedValueOnce(refused('30')).mockImplementation(async () => pdf());
+        const first = outcome('a');
+        await vi.advanceTimersByTimeAsync(1_000);
+        const second = outcome('b');
+        await downloadPdfAsBuffer(`https://other-${host}/c`);
+        expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([`https://${host}/a`, `https://other-${host}/c`]);
+        await vi.runAllTimersAsync();
+        expect(await Promise.all([first, second])).toEqual(['pdf', 'pdf']);
+        expect(elapsed()).toBe(30_000);
+    });
+
+    it('waits for the holds of others only up to the limit, and then makes its own try', async () => {
+        fetchMock.mockImplementation(async url => url.endsWith('/mine') ? pdf() : refused('100'));
+        void outcome('other-1');
+        await vi.advanceTimersByTimeAsync(0);
+        // Wakes 2.5s after the first hold ends, when other-2 has already renewed it to 200s.
+        vi.mocked(Math.random).mockReturnValueOnce(0.5);
+        const mine = outcome('mine').then(result => ({ result, at: elapsed() }));
+        await vi.advanceTimersByTimeAsync(50_000);
+        void outcome('other-2');
+        await vi.runAllTimersAsync();
+        expect(await mine).toEqual({ result: 'pdf', at: 180_000 });
+    });
+
+    it('stops during the wait when the task is cancelled', async () => {
+        fetchMock.mockResolvedValue(refused());
+        const control = newTaskControl('task_1');
+        const result = runWithTaskControl(control, () => outcome('a'));
+        await vi.advanceTimersByTimeAsync(1_000);
+        control.cancel.abort();
+        expect(await result).toBeInstanceOf(TaskCancelledError);
+        expect(elapsed()).toBe(1_000);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+});
 
 // --- normalizeGreekName tests ---
 
