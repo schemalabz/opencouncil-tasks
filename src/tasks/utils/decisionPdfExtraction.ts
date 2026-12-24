@@ -77,13 +77,17 @@ async function downloadWithRetries(source: string, host: string): Promise<Buffer
         try {
             response = await fetch(source);
             // The connection can also break in the middle of the body.
-            if (response.ok) return Buffer.from(await response.arrayBuffer());
+            if (response.ok) {
+                const buffer = Buffer.from(await response.arrayBuffer());
+                console.log(`Downloaded ${source}: ${(buffer.length / 1024).toFixed(0)} KB (tries: ${tries}, waited ${Math.round(waitedMs / 1000)}s)`);
+                return buffer;
+            }
         } catch (error) {
             networkFailures++;
             if (networkFailures >= MAX_NETWORK_FAILURES || tries >= MAX_DOWNLOAD_TRIES || waitedMs >= MAX_DOWNLOAD_WAIT_MS) {
                 throw failure(errorMessage(error), '', error);
             }
-            console.log(`Download of ${source} failed (try ${tries}): ${errorMessage(error)}`);
+            console.log(`${errorMessage(error)} for ${source} (connection failure ${networkFailures}/${MAX_NETWORK_FAILURES}): trying again`);
             await wait(BASE_WAIT_MS * networkFailures);
             continue;
         }
@@ -115,9 +119,7 @@ export async function downloadPdfAsBuffer(source: string): Promise<Buffer> {
 
     const { host } = assertFetchableUrl(source, 'pdfUrl');
     console.log(`Downloading file from ${source}...`);
-    const buffer = await downloadWithRetries(source, host);
-    console.log(`Downloaded file: ${(buffer.length / 1024).toFixed(0)} KB`);
-    return buffer;
+    return downloadWithRetries(source, host);
 }
 
 /** @deprecated Use downloadPdfAsBuffer instead */
