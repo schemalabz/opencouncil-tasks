@@ -93,16 +93,18 @@ async function downloadWithRetries(source: string, host: string): Promise<Buffer
         }
         const status = `HTTP ${response.status} ${response.statusText}`;
         if (response.status !== 429) throw new Error(`Failed to download PDF from ${source}: ${status}`);
-        await response.body?.cancel();
+        await response.body?.cancel().catch(() => { /* the connection broke: the refusal still counts */ });
 
         const askedMs = retryAfterMs(response.headers.get('retry-after'));
         const leftMs = MAX_DOWNLOAD_WAIT_MS - waitedMs;
+        // The floor keeps a `Retry-After: 0` from using all the tries at once.
+        const holdMs = Math.max(BASE_WAIT_MS, askedMs ?? Math.min(MAX_BACKOFF_MS, BASE_WAIT_MS * 2 ** (tries - 1)));
+        // Also after the last try of this download, or the next ones go straight to a host that refuses.
+        // No download can wait out a longer hold, so there each one fails at once, on its own request.
+        if (holdMs <= MAX_DOWNLOAD_WAIT_MS) heldUntil.set(host, Math.max(heldUntil.get(host) ?? 0, Date.now() + holdMs));
         if (tries >= MAX_DOWNLOAD_TRIES || leftMs <= 0 || (askedMs ?? 0) > leftMs) {
             throw failure(status, askedMs === undefined ? '' : `, the host asks for a wait of ${Math.round(askedMs / 1000)}s`);
         }
-        // The floor keeps a `Retry-After: 0` from using all the tries at once.
-        const holdMs = Math.max(BASE_WAIT_MS, askedMs ?? Math.min(MAX_BACKOFF_MS, BASE_WAIT_MS * 2 ** (tries - 1)));
-        heldUntil.set(host, Math.max(heldUntil.get(host) ?? 0, Date.now() + holdMs));
         console.log(`HTTP 429 for ${source} (try ${tries}/${MAX_DOWNLOAD_TRIES}): holding downloads from ${host} for ${Math.round(holdMs / 1000)}s`);
     }
 }

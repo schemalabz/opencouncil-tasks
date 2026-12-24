@@ -128,10 +128,32 @@ describe('downloadPdfAsBuffer', () => {
         expect(elapsed()).toBe(waitMs);
     });
 
-    it('fails at once when the host asks for a longer wait than a download may have', async () => {
+    it('holds the next download after the last refusal of another', async () => {
+        fetchMock.mockImplementation(async url => url.endsWith('/a') ? refused() : pdf());
+        const first = outcome('a');
+        await vi.advanceTimersByTimeAsync(135_000);
+        expect(await first).toBeInstanceOf(Error);
+        const next = outcome('b');
+        await vi.runAllTimersAsync();
+        expect(await next).toBe('pdf');
+        expect(elapsed()).toBe(135_000 + 60_000);
+    });
+
+    it('tries again when the connection breaks in the middle of a refusal', async () => {
+        const broken = new Response(new ReadableStream({ start: c => c.error(new TypeError('terminated')) }), { status: 429 });
+        fetchMock.mockResolvedValueOnce(broken).mockResolvedValueOnce(pdf());
+        const result = outcome('a');
+        await vi.runAllTimersAsync();
+        expect(await result).toBe('pdf');
+    });
+
+    it('fails at once when the host asks for a longer wait than a download may have, and holds no other', async () => {
         fetchMock.mockResolvedValueOnce(refused('3600'));
         expect(await outcome('a')).toEqual(new Error(`Failed to download PDF from https://${host}/a: HTTP 429 Too Many Requests (tries: 1, waited 0s, the host asks for a wait of 3600s)`));
         expect(fetchMock).toHaveBeenCalledTimes(1);
+        fetchMock.mockResolvedValueOnce(pdf());
+        expect(await outcome('b')).toBe('pdf');
+        expect(elapsed()).toBe(0);
     });
 
     it.each([404, 503])('does not try again after a %i', async status => {
