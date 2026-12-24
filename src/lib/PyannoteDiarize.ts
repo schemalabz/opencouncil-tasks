@@ -3,6 +3,7 @@ import dotenv from 'dotenv';
 import { CallbackServer } from './CallbackServer.js';
 import { Diarization, DiarizationSpeaker, DiarizeResult, Voiceprint } from '../types.js';
 import { errorMessage } from './errorMessage.js';
+import { TaskCancelledError, getTaskControl, isCancellation, throwIfCancelled, withTimeoutAndCancel } from './taskControl.js';
 
 dotenv.config();
 type PyannoteResponse = {
@@ -79,6 +80,8 @@ type IdentifyRequest = {
     reject: (error: Error) => void;
     /** The caller's async context: the queue may start the request from another task's. */
     scope: AsyncResource;
+    /** Ends the queue's own listener on the cancel signal. The open request then listens itself. */
+    stopQueueListener: () => void;
 }
 
 type VoiceprintResponse = PyannoteResponse & {
@@ -181,14 +184,23 @@ export default class PyannoteDiarizer {
     }
 
     async identifySingle(audioUrl: string, voiceprints: Voiceprint[]): Promise<IdentifyResponse> {
+        throwIfCancelled();
         return new Promise((resolve, reject) => {
-            this.queue.push({
+            const cancelSignal = getTaskControl()?.cancel.signal;
+            const onCancel = () => {
+                this.queue = this.queue.filter(waiting => waiting !== request);
+                reject(new TaskCancelledError('Cancelled in the diarization queue'));
+            };
+            const request: IdentifyRequest = {
                 audioUrl,
                 voiceprints,
                 resolve,
                 reject,
                 scope: new AsyncResource('PyannoteIdentify'),
-            });
+                stopQueueListener: () => cancelSignal?.removeEventListener('abort', onCancel),
+            };
+            this.queue.push(request);
+            cancelSignal?.addEventListener('abort', onCancel, { once: true });
             this.processQueue();
         });
     }
@@ -215,6 +227,7 @@ export default class PyannoteDiarizer {
         try {
             response = await this.request<PyannoteResponse>('POST', '/voiceprint', { url: audioUrl, webhook: webhookUrl });
         } catch (error) {
+            if (isCancellation(error)) throw error;
             throw new Error(`Failed to start voiceprint generation: ${errorMessage(error)}`, { cause: error });
         }
 
@@ -246,6 +259,7 @@ export default class PyannoteDiarizer {
 
         this.activeDiarizations++;
         const request = this.queue.shift()!;
+        request.stopQueueListener();
 
         try {
             await request.scope.runInAsyncScope(async () => {
@@ -262,17 +276,23 @@ export default class PyannoteDiarizer {
         }
     }
 
-    /** Calls the pyannote API. A failed call throws an error that names the status, never the request headers. Of the answer, it holds at most a short field (see PyannoteHttpError). */
+    /**
+     * Calls the pyannote API. A cancel of the current task ends the call at once.
+     * A failed call throws an error that names the status, never the request headers.
+     * Of the answer, it holds at most a short field (see PyannoteHttpError).
+     */
     private async request<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
-        const response = await fetch(`${baseUrl}${path}`, {
-            method,
-            headers: { 'Authorization': `Bearer ${apiToken}`, 'Content-Type': 'application/json' },
-            body: body === undefined ? undefined : JSON.stringify(body),
-            signal: AbortSignal.timeout(PYANNOTE_REQUEST_TIMEOUT_MS),
+        return withTimeoutAndCancel(PYANNOTE_REQUEST_TIMEOUT_MS, async (signal) => {
+            const response = await fetch(`${baseUrl}${path}`, {
+                method,
+                headers: { 'Authorization': `Bearer ${apiToken}`, 'Content-Type': 'application/json' },
+                body: body === undefined ? undefined : JSON.stringify(body),
+                signal,
+            });
+            const text = await response.text();
+            if (!response.ok) throw new PyannoteHttpError(response.status, response.statusText, text);
+            return JSON.parse(text) as T;
         });
-        const text = await response.text();
-        if (!response.ok) throw new PyannoteHttpError(response.status, response.statusText, text);
-        return JSON.parse(text) as T;
     }
 
     async getJobStatus(jobId: string): Promise<PyannoteResponse> {
@@ -289,6 +309,7 @@ export default class PyannoteDiarizer {
                 const status = await this.getJobStatus(jobId);
                 console.log(`${kind} job ${jobId} status: ${status.status}`);
             } catch (error) {
+                if (isCancellation(error)) return;
                 console.error(`Error checking ${kind.toLowerCase()} job ${jobId} status: ${errorMessage(error)}`);
             }
         }, 20000);
@@ -315,6 +336,7 @@ export default class PyannoteDiarizer {
                 exclusive: true
             });
         } catch (error) {
+            if (isCancellation(error)) throw error;
             throw new Error(`Failed to start identification job: ${errorMessage(error)}`, { cause: error });
         }
 

@@ -75,6 +75,7 @@ export const transcribe: Task<TranscribeArgs, Transcript> = async ({ segments, l
     // failed segments a second pass — sequentially, after the parallel burst
     // is over — before failing the pipeline.
     const settled = await Promise.allSettled(segments.map(transcribeSegment));
+    throwIfCancelled();
 
     const failures = settled.flatMap((result, index) => result.status === "rejected" ? [{ index, reason: result.reason }] : []);
     if (failures.length > 0) {

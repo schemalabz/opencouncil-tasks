@@ -1,5 +1,12 @@
-import { describe, it, expect } from "vitest";
-import { buildFfmpegSplitArgs, segmentFileName } from "./splitAudioDiarization.js";
+import { afterEach, describe, it, expect, vi } from "vitest";
+import { buildFfmpegSplitArgs, segmentFileName, splitAudioDiarization } from "./splitAudioDiarization.js";
+import { startTask } from "../lib/cancelFixtures.js";
+import { runFfmpeg } from "../lib/childProcess.js";
+
+vi.mock("../lib/childProcess.js", async (importOriginal) => ({
+    ...await importOriginal<typeof import("../lib/childProcess.js")>(),
+    runFfmpeg: vi.fn(async () => { throw new Error("ffmpeg failed"); }),
+}));
 
 describe("segmentFileName", () => {
     it("embeds the time range so different segmentations get different names", () => {
@@ -42,5 +49,29 @@ describe("buildFfmpegSplitArgs", () => {
 
         expect(args.join(" ")).toContain("-acodec libmp3lame");
         expect(args.join(" ")).not.toContain("copy");
+    });
+});
+
+describe("splitAudioDiarization", () => {
+    afterEach(() => {
+        vi.unstubAllGlobals();
+        vi.restoreAllMocks();
+    });
+
+    it("ends at once when it is cancelled in the pause before a second split", async () => {
+        vi.spyOn(console, "log").mockImplementation(() => { });
+        const failed = vi.spyOn(console, "error").mockImplementation(() => { });
+        const task = startTask(splitAudioDiarization, {
+            file: "/nonexistent/in.mp3",
+            diarization: [{ start: 0, end: 5, speaker: "A" }, { start: 8, end: 14, speaker: "B" }],
+            maxDuration: 10,
+        });
+        await vi.waitFor(() => expect(failed).toHaveBeenCalledWith("FFmpeg attempt 1 failed:", expect.any(Error)));
+
+        const last = await task.cancel();
+
+        expect(last).toMatchObject({ status: "cancelled" });
+        expect(last).not.toHaveProperty("error");
+        expect(runFfmpeg).toHaveBeenCalledTimes(1);
     });
 });

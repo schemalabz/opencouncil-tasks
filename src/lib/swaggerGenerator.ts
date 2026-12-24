@@ -102,7 +102,7 @@ export function generateSwaggerPaths(): Record<string, any> {
     paths['/tasks/{taskId}/cancel'] = {
         post: {
             summary: 'Cancel a task',
-            description: 'Cancel a running or queued task (cooperative: running tasks stop at the next checkpoint)',
+            description: 'Cancel a running or queued task. These stop at once: child processes (ffmpeg, yt-dlp), LLM calls, transcription and alignment requests, the wait for a diarization or a voiceprint, and the pause before a retry. Other work, such as an HTTP download, an upload or the creation of a Mux asset, runs to its end, and the task stops at the next checkpoint. The final `cancelled` callback comes after that work: a cancel during transcription can wait for the video upload that runs in parallel.',
             tags: ['System'],
             security: [{ bearerAuth: [] }],
             parameters: [{ name: 'taskId', in: 'path', required: true, schema: { type: 'string' } }],

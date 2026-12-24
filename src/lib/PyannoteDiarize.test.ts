@@ -1,9 +1,12 @@
-import { afterEach, beforeAll, describe, it, expect, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, it, expect, vi } from 'vitest';
+import { getEventListeners } from 'node:events';
 import { inspect } from 'node:util';
 import { Router } from 'express';
 import PyannoteDiarizer, { isValidMatch, PLACEHOLDER_VOICEPRINT_LABEL, PYANNOTE_ERROR_FIELD_MAX_CHARS, PyannoteHttpError, pickDiarizationTimeline, type IdentifyResponse } from './PyannoteDiarize.js';
 import { CallbackServer } from './CallbackServer.js';
+import { fetchFrom, startHangingApi, startTask } from './cancelFixtures.js';
 import { getRunState, runWithRunState } from './telemetry/context.js';
+import { TaskCancelledError, newTaskControl, runWithTaskControl } from './taskControl.js';
 import { Diarization } from '../types.js';
 
 // The module reads its settings when it loads. No test reaches the address: fetch is a stub.
@@ -89,6 +92,11 @@ describe('PyannoteHttpError', () => {
         expect(Object.values(error)).not.toContainEqual(expect.stringMatching(/V{20}/));
         expect(inspect(error)).not.toMatch(/V{20}/);
     });
+});
+
+/** A fetch that gets no answer: only its signal ends it. */
+const openUntilAborted = ({ signal }: RequestInit) => new Promise<Response>((_, reject) => {
+    signal!.addEventListener('abort', () => reject(signal!.reason), { once: true });
 });
 
 describe('PyannoteDiarizer', () => {
@@ -270,5 +278,184 @@ describe('PyannoteDiarizer', () => {
             await settle();
             await Promise.all([a, b]);
         });
+
+        it('leaves no listener on the cancel signal of the task after a finished diarization', async () => {
+            vi.spyOn(console, 'log').mockImplementation(() => { });
+            // Pyannote posts the result to the webhook of the job
+            const { callbacks } = CallbackServer.getInstance() as unknown as { callbacks: Map<string, (data: unknown) => void> };
+            vi.stubGlobal('fetch', vi.fn().mockImplementation(async (_url: string, init: RequestInit) => {
+                const callbackId = String(JSON.parse(String(init.body)).webhook).split('/').pop()!;
+                setTimeout(() => callbacks.get(callbackId)!({
+                    jobId: 'job', status: 'succeeded', output: { identification: [], voiceprints: [], diarization: overlapping, exclusiveDiarization: exclusive },
+                }), 10);
+                return new Response(JSON.stringify({ jobId: 'job', status: 'created' }));
+            }));
+            const control = newTaskControl('a');
+
+            // Two requests start at once; the third waits in the queue.
+            const result = await runWithTaskControl(control, () => new PyannoteDiarizer().diarize(['a0', 'a1', 'a2'].map((url, start) => ({ url, start }))));
+
+            expect(result.diarization).toHaveLength(3 * exclusive.length);
+            expect(getEventListeners(control.cancel.signal, 'abort')).toHaveLength(0);
+        });
+    });
+
+    describe('a cancelled task', () => {
+        const startedJob = () => vi.fn().mockImplementation(async () => new Response(JSON.stringify({ jobId: 'job', status: 'created' })));
+        const settle = () => new Promise(resolve => setTimeout(resolve, 10));
+
+        it('stops waiting for its callback, and frees the slot for the next request', async () => {
+            vi.spyOn(console, 'log').mockImplementation(() => { });
+            const fetchStub = startedJob();
+            vi.stubGlobal('fetch', fetchStub);
+            const diarizer = new PyannoteDiarizer();
+            const cancelled = newTaskControl('a');
+            const other = newTaskControl('b');
+
+            // Task A fills both slots; task B's request waits in the queue.
+            const a = runWithTaskControl(cancelled, () => diarizer.diarize([{ url: 'a0', start: 0 }, { url: 'a1', start: 1 }]));
+            const b = runWithTaskControl(other, () => diarizer.diarize([{ url: 'b0', start: 0 }]));
+            const aRejects = expect(a).rejects.toBeInstanceOf(TaskCancelledError);
+            const bRejects = expect(b).rejects.toBeInstanceOf(TaskCancelledError);
+            await settle();
+            expect(fetchStub).toHaveBeenCalledTimes(2);
+
+            cancelled.cancel.abort();
+            await aRejects;
+            await settle();
+            expect(fetchStub).toHaveBeenCalledTimes(3);
+
+            other.cancel.abort();
+            await bRejects;
+        });
+
+        it('leaves the queue without starting a job', async () => {
+            vi.spyOn(console, 'log').mockImplementation(() => { });
+            const fetchStub = startedJob();
+            vi.stubGlobal('fetch', fetchStub);
+            const diarizer = new PyannoteDiarizer();
+            const running = newTaskControl('a');
+            const queued = newTaskControl('b');
+            const a = runWithTaskControl(running, () => diarizer.diarize([{ url: 'a0', start: 0 }, { url: 'a1', start: 1 }]));
+            const b = runWithTaskControl(queued, () => diarizer.diarize([{ url: 'b0', start: 0 }]));
+            await settle();
+
+            queued.cancel.abort();
+            await expect(b).rejects.toBeInstanceOf(TaskCancelledError);
+            running.cancel.abort();
+            await expect(a).rejects.toBeInstanceOf(TaskCancelledError);
+            await settle();
+            expect(fetchStub).toHaveBeenCalledTimes(2);
+        });
+
+        it('stops waiting for the callback of an open voiceprint job', async () => {
+            const log = vi.spyOn(console, 'log').mockImplementation(() => { });
+            const task = startTask((url: string) => new PyannoteDiarizer().generateVoiceprint(url), 'https://clips.invalid/a.mp3', startedJob());
+            await vi.waitFor(() => expect(log).toHaveBeenCalledWith(expect.stringMatching(/Awaiting voiceprint callback for job/)));
+
+            const last = await task.cancel();
+
+            expect(last).toMatchObject({ status: 'cancelled' });
+            expect(last).not.toHaveProperty('error');
+        });
+
+        describe('while the start request of its job is open', () => {
+            const CANCEL_AFTER_MS = 200;
+            const ANSWER_AFTER_MS = 2_000;
+            const RELEASED_WITHIN_MS = 500;
+            let api: Awaited<ReturnType<typeof startHangingApi>>;
+            let log: ReturnType<typeof vi.spyOn>;
+            let answers: NodeJS.Timeout[];
+
+            beforeEach(async () => {
+                log = vi.spyOn(console, 'log').mockImplementation(() => { });
+                answers = [];
+                api = await startHangingApi();
+            });
+
+            afterEach(async () => {
+                answers.forEach(clearTimeout);
+                await api.close();
+            });
+
+            /** Waits for the start requests, has each answered late, and returns when the cancel is due. */
+            const untilCancel = async (requests: number) => {
+                await vi.waitFor(() => expect(api.seen).toHaveLength(requests));
+                answers = api.open.map((res, i) => setTimeout(() => res.end(JSON.stringify({ jobId: `job-${i}`, status: 'created' })), ANSWER_AFTER_MS));
+                await new Promise(resolve => setTimeout(resolve, CANCEL_AFTER_MS));
+            };
+
+            const expectCancelled = (last: unknown) => {
+                expect(last).toMatchObject({ status: 'cancelled' });
+                expect(last).not.toHaveProperty('error');
+                // TaskManager logs an error that is not the cancel itself as the "underlying error".
+                expect(log).not.toHaveBeenCalledWith(expect.stringContaining('underlying error'), expect.anything());
+            };
+
+            it('releases a diarization at once, and starts the next request in the queue', async () => {
+                const diarizer = new PyannoteDiarizer();
+                const diarize = (urls: string[]) => diarizer.diarize(urls.map((url, start) => ({ url, start })));
+                // The first task fills both slots; the second task's request waits in the queue.
+                const task = startTask(diarize, ['a0', 'a1'], fetchFrom(api.url));
+                const next = startTask(diarize, ['b0'], fetchFrom(api.url));
+                await untilCancel(2);
+
+                const cancelledAt = Date.now();
+                const last = await task.cancel(RELEASED_WITHIN_MS);
+
+                expectCancelled(last);
+                await vi.waitFor(() => expect(api.seen).toHaveLength(3), { interval: 10 });
+                expect(JSON.parse(api.seen[2])).toMatchObject({ url: 'b0' });
+                expect(Date.now() - cancelledAt).toBeLessThan(RELEASED_WITHIN_MS);
+                await next.cancel();
+            });
+
+            it('releases a voiceprint at once', async () => {
+                const task = startTask((url: string) => new PyannoteDiarizer().generateVoiceprint(url), 'https://clips.invalid/a.mp3', fetchFrom(api.url));
+                await untilCancel(1);
+
+                expectCancelled(await task.cancel(RELEASED_WITHIN_MS));
+            });
+        });
+
+        it('ends an open status check, and logs no error for it', async () => {
+            // A real interval, only shorter: a fake one runs its callback outside the task's async context.
+            const realSetInterval = globalThis.setInterval;
+            vi.spyOn(globalThis, 'setInterval').mockImplementation(((check: () => void) => realSetInterval(check, 20)) as typeof setInterval);
+            vi.spyOn(console, 'log').mockImplementation(() => { });
+            const error = vi.spyOn(console, 'error').mockImplementation(() => { });
+            const checks: AbortSignal[] = [];
+            vi.stubGlobal('fetch', vi.fn().mockImplementation(async (_url: string, init: RequestInit) => {
+                if (init.method === 'POST') return new Response(JSON.stringify({ jobId: 'job', status: 'created' }));
+                checks.push(init.signal!);
+                return openUntilAborted(init);
+            }));
+            const control = newTaskControl('a');
+            const result = expect(runWithTaskControl(control, () => new PyannoteDiarizer().identifySingle('a0', []))).rejects.toBeInstanceOf(TaskCancelledError);
+            await vi.waitFor(() => expect(checks).not.toHaveLength(0), { interval: 5 });
+
+            control.cancel.abort();
+            await result;
+            const started = checks.length;
+            await new Promise(resolve => setTimeout(resolve, 100));
+
+            expect(checks).toHaveLength(started);
+            expect(checks.every(signal => signal.aborted)).toBe(true);
+            expect(error).not.toHaveBeenCalled();
+        });
+    });
+
+    it('ends a start request that gets no answer after 60 s', async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+        vi.spyOn(console, 'log').mockImplementation(() => { });
+        const fetchStub = vi.fn().mockImplementation((_url: string, init: RequestInit) => openUntilAborted(init));
+        vi.stubGlobal('fetch', fetchStub);
+        const result = new PyannoteDiarizer().identifySingle('a0', []).catch((e: unknown) => e);
+
+        await vi.advanceTimersByTimeAsync(59_000);
+        expect(fetchStub.mock.calls[0][1].signal.aborted).toBe(false);
+        await vi.advanceTimersByTimeAsync(1_000);
+
+        expect((await result as Error).message).toBe('Failed to start identification job: The operation was aborted due to timeout');
     });
 });

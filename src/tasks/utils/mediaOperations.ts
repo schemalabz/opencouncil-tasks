@@ -1,31 +1,28 @@
 import path from "path";
-import cp from "child_process";
 import crypto from "crypto";
-import { ffmpegPath } from '../../lib/ffmpegPath.js';
 import { childEnv } from '../../lib/childEnv.js';
+import { runChild, runFfmpeg } from '../../lib/childProcess.js';
+import { isCancellation } from '../../lib/taskControl.js';
 import { assertFetchableUrl } from '../../lib/fetchableUrl.js';
 import { loggableUrl } from './mediaSource.js';
 import fs from "fs";
 import { Readable } from "stream";
 import { pipeline } from "stream/promises";
 import type { ReadableStream } from "stream/web";
-import { promisify } from "util";
 import { uploadToSpaces } from "../uploadToSpaces.js";
 import { getDataDir } from '../../lib/dataDir.js';
 import { SplitMediaFileRequest, MediaType, GenerateHighlightRequest, AspectRatio } from "../../types.js";
 import { errorMessage } from "../../lib/errorMessage.js";
 
-const execFileAsync = promisify(cp.execFile);
-
 /**
  * Get a media file's duration in seconds using ffprobe (format-level duration; works for
- * both audio and video containers). Uses execFile (no shell) so a path containing shell
+ * both audio and video containers). Runs without a shell, so a path containing shell
  * metacharacters is treated as data, not expanded.
  */
 export async function getMediaDurationSeconds(filePath: string): Promise<number> {
     const ffprobePath = process.env.FFPROBE_PATH || 'ffprobe';
-    const { stdout } = await execFileAsync(ffprobePath, [
-        '-v', 'quiet',
+    const { stdout } = await runChild(ffprobePath, [
+        '-v', 'error',
         '-show_entries', 'format=duration',
         '-of', 'csv=p=0',
         filePath,
@@ -44,7 +41,7 @@ export async function getMediaDurationSeconds(filePath: string): Promise<number>
  */
 export async function probeVideoTiming(filePath: string, { ignoreEditList }: { ignoreEditList: boolean }): Promise<{ startTime: string; avgFrameRate: string }> {
     const ffprobePath = process.env.FFPROBE_PATH || 'ffprobe';
-    const { stdout } = await execFileAsync(ffprobePath, [
+    const { stdout } = await runChild(ffprobePath, [
         '-v', 'error',
         ...(ignoreEditList ? ['-ignore_editlist', '1'] : []),
         // Uppercase V excludes cover art, which must not turn an MP3 into a video.
@@ -155,8 +152,8 @@ export async function getVideoResolution(videoPath: string): Promise<{width: num
         const ffprobePath = process.env.FFPROBE_PATH || 'ffprobe';
         
         // Use ffprobe to get video stream dimensions
-        const { stdout, stderr } = await execFileAsync(ffprobePath, [
-            '-v', 'quiet',
+        const { stdout, stderr } = await runChild(ffprobePath, [
+            '-v', 'error',
             '-select_streams', 'v:0',
             '-show_entries', 'stream=width,height',
             '-of', 'csv=p=0',
@@ -629,55 +626,32 @@ export const getFileParts = async (
     args.push("-y", outputFilePath);
 
     const startedAt = Date.now();
-    const ffmpegBin = ffmpegPath();
-    console.log(`Executing ffmpeg command: ${ffmpegBin} ${args.join(" ")}`);
 
-    return new Promise((resolve, reject) => {
-        const ffmpegProcess = cp.spawn(ffmpegBin, args, {
-            windowsHide: true,
-            stdio: ["pipe", "pipe", "pipe"],
-            env: childEnv(),
-        });
-
-        let stdoutData = "";
-        let stderrData = "";
-
-        ffmpegProcess.stdout.on("data", data => {
-            stdoutData += data.toString();
-        });
-
-        ffmpegProcess.stderr.on("data", data => {
-            stderrData += data.toString();
-        });
-
-        ffmpegProcess.on("close", code => {
-            if (code === 0) {
-                // Clean up filter script file on success
-                try {
-                    fs.unlinkSync(filterScriptPath);
-                    console.log(`🧹 Cleaned up filter script: ${filterScriptPath}`);
-                } catch (e) {
-                    console.warn(`⚠️ Failed to clean up filter script ${filterScriptPath}:`, e);
-                }
-                console.log(`FFmpeg process completed successfully for output: ${outputFilePath} (${Date.now() - startedAt}ms, source window ${read.start}s + ${read.duration}s)`);
-                resolve(outputFilePath);
-            } else {
-                // Keep filter script file on failure for debugging
-                console.error(`FFmpeg process failed with code ${code}`);
-                console.error(`🔍 Filter script preserved for debugging: ${filterScriptPath}`);
-                console.error(`FFmpeg stdout (last 500 chars): ${stdoutData.slice(-500)}`);
-                console.error(`FFmpeg stderr (last 2000 chars): ${stderrData.slice(-2000)}`);
-                reject(new Error(`FFmpeg process exited with code ${code}`));
+    try {
+        await runFfmpeg(args);
+    } catch (err) {
+        if (isCancellation(err)) {
+            // Nothing to debug: the user stopped it
+            for (const file of [filterScriptPath, outputFilePath]) {
+                try { fs.rmSync(file, { force: true }); }
+                catch (e) { console.warn("Failed to clean up temporary files:", e); }
             }
-        });
+            throw err;
+        }
+        // Keep filter script file on failure for debugging
+        console.error(`🔍 Filter script preserved for debugging: ${filterScriptPath}`);
+        throw err;
+    }
 
-        ffmpegProcess.on("error", err => {
-            // Keep filter script file on error for debugging
-            console.error(`FFmpeg process error: ${err.message}`);
-            console.error(`🔍 Filter script preserved for debugging: ${filterScriptPath}`);
-            reject(err);
-        });
-    });
+    // Clean up filter script file on success
+    try {
+        fs.unlinkSync(filterScriptPath);
+        console.log(`🧹 Cleaned up filter script: ${filterScriptPath}`);
+    } catch (e) {
+        console.warn(`⚠️ Failed to clean up filter script ${filterScriptPath}:`, e);
+    }
+    console.log(`FFmpeg process completed successfully for output: ${outputFilePath} (${Date.now() - startedAt}ms, source window ${read.start}s + ${read.duration}s)`);
+    return outputFilePath;
 };
 
 /**
@@ -708,33 +682,36 @@ export const splitAndUploadMedia = async (
     onProgress("splitting", 30);
     const outputFilePath = await getFileParts(inputFile, segments, type, videoFilters);
 
-    // Upload to DO Spaces
-    onProgress("uploading", 50);
-    const uploadedUrls = await uploadToSpaces(
-        {
-            files: [outputFilePath],
-            spacesPath: spacesPath || `${type}-parts`,
-        },
-        onProgress,
-    );
+    let uploadedUrl: string;
+    try {
+        // Upload to DO Spaces
+        onProgress("uploading", 50);
+        const uploadedUrls = await uploadToSpaces(
+            {
+                files: [outputFilePath],
+                spacesPath: spacesPath || `${type}-parts`,
+            },
+            onProgress,
+        );
 
-    if (uploadedUrls.length !== 1) {
-        throw new Error(`Expected 1 uploaded URL, got ${uploadedUrls.length}!`);
+        if (uploadedUrls.length !== 1) {
+            throw new Error(`Expected 1 uploaded URL, got ${uploadedUrls.length}!`);
+        }
+
+        uploadedUrl = uploadedUrls[0];
+    } finally {
+        // Clean up temporary files
+        try {
+            fs.unlinkSync(outputFilePath);
+        } catch (e) {
+            console.warn("Failed to clean up temporary files:", e);
+        }
     }
-
-    const uploadedUrl = uploadedUrls[0];
 
     // Calculate total duration
     const duration = segments.reduce((total, segment) => {
         return total + (segment.endTimestamp - segment.startTimestamp);
     }, 0);
-
-    // Clean up temporary files
-    try {
-        fs.unlinkSync(outputFilePath);
-    } catch (e) {
-        console.warn("Failed to clean up temporary files:", e);
-    }
 
     onProgress("complete", 100);
 

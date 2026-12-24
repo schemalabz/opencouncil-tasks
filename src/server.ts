@@ -116,7 +116,9 @@ app.get('/tasks', (req, res) => {
     });
 });
 
-// Cancel a running or queued task (cooperative: running tasks finish at the next checkpoint)
+// Cancel a running or queued task. A child process, an LLM call, a transcription or alignment request,
+// the wait for a diarization or voiceprint and a retry pause stop at once. A download over HTTP, an upload
+// and any other request run to their end, and the task stops at the next checkpoint.
 app.post('/tasks/:taskId/cancel', (req, res) => {
     const outcome = taskManager.cancelTask(req.params.taskId);
     if (!outcome) {

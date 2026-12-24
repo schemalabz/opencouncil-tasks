@@ -1,8 +1,23 @@
-import { describe, it, expect, vi } from "vitest";
+import { getEventListeners } from "node:events";
+import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import { scribeWordsToUtterances, scribeResponseToTranscript, ScribeTranscriber, type ScribeWord, type ScribeResponse } from "./ScribeTranscribe.js";
 import { getRunState, runWithRunState } from "./telemetry/context.js";
 import { applyDiarization } from "../tasks/applyDiarization.js";
+import { transcribe } from "../tasks/transcribe.js";
+import { listenerWarnings, startHangingApi, startTask } from "./cancelFixtures.js";
+import { newTaskControl, runWithTaskControl } from "./taskControl.js";
 import type { DiarizationSpeaker, Transcript } from "../types.js";
+
+// Scribe is called through undici's own fetch. A test that sets `url` receives the requests there.
+const scribeApi = vi.hoisted(() => ({ url: undefined as string | undefined }));
+vi.mock("undici", async (importOriginal) => {
+    const undici = await importOriginal<typeof import("undici")>();
+    const fetch: typeof undici.fetch = (_url, init) => {
+        if (!scribeApi.url) throw new Error("no Scribe request expected");
+        return undici.fetch(scribeApi.url, init);
+    };
+    return { ...undici, fetch };
+});
 
 // The module reads its limit when it loads; a value in the shell or in .env must not change the queue test.
 const SCRIBE_LIMIT = vi.hoisted(() => {
@@ -302,5 +317,152 @@ describe("ScribeTranscriber queue", () => {
         releases.slice(1).forEach(release => release());
         await settle();
         await Promise.all([a, b]);
+    });
+});
+
+describe("the cancel signal of a task with 12 segments", () => {
+    const SEGMENTS = 12;
+
+    afterEach(() => {
+        scribeApi.url = undefined;
+        vi.unstubAllEnvs();
+        vi.restoreAllMocks();
+    });
+
+    it("gives no leak warning, holds one listener for each segment that waits, and none after the end", async () => {
+        vi.spyOn(console, "log").mockImplementation(() => { });
+        vi.stubEnv("ELEVENLABS_API_KEY", "test-key");
+        const api = await startHangingApi();
+        scribeApi.url = api.url;
+        const control = newTaskControl("a");
+        const listeners = () => getEventListeners(control.cancel.signal, "abort").length;
+        let whileOpen: number | undefined;
+
+        try {
+            const warnings = await listenerWarnings(async () => {
+                const result = runWithTaskControl(control, () => transcribe({
+                    segments: Array.from({ length: SEGMENTS }, (_, i) => ({ url: `https://audio.invalid/a${i}.mp3`, start: i * 900 })),
+                }, () => { }));
+                await vi.waitFor(() => expect(api.open).toHaveLength(SCRIBE_LIMIT));
+                whileOpen = listeners();
+                for (let i = 0; i < SEGMENTS; i++) {
+                    await vi.waitFor(() => expect(api.open.length).toBeGreaterThan(i), { interval: 5 });
+                    api.open[i]
+                        .writeHead(200, { "Content-Type": "application/json" })
+                        .end(JSON.stringify({ language_code: "ell", language_probability: 1, text: "", words: [], audio_duration_secs: 1 }));
+                }
+                await result;
+            });
+
+            expect.soft(warnings).toEqual([]);
+            expect.soft(whileOpen).toBe(SEGMENTS);
+            expect.soft(listeners()).toBe(0);
+        } finally {
+            await api.close();
+        }
+    });
+});
+
+describe("a cancelled transcription", () => {
+    let api: Awaited<ReturnType<typeof startHangingApi>>;
+    let logs: string[];
+
+    beforeEach(async () => {
+        logs = [];
+        vi.spyOn(console, "log").mockImplementation((...args) => { logs.push(args.join(" ")); });
+        vi.stubEnv("ELEVENLABS_API_KEY", "test-key");
+        api = await startHangingApi();
+        scribeApi.url = api.url;
+    });
+
+    afterEach(async () => {
+        scribeApi.url = undefined;
+        await api.close();
+        vi.useRealTimers();
+        vi.unstubAllEnvs();
+        vi.unstubAllGlobals();
+        vi.restoreAllMocks();
+    });
+
+    const segments = (name: string, count: number) => ({
+        segments: Array.from({ length: count }, (_, i) => ({ url: `https://audio.invalid/${name}${i}.mp3`, start: i * 900 })),
+    });
+    const requestsOf = (name: string) => api.seen.filter(body => body.includes(`audio.invalid/${name}`)).length;
+    const settle = () => new Promise(resolve => setTimeout(resolve, 100));
+    const answer = (index: number) => api.open[index]
+        .writeHead(200, { "Content-Type": "application/json" })
+        .end(JSON.stringify({ language_code: "ell", language_probability: 1, text: "", words: [], audio_duration_secs: 1 }));
+
+    it("ends the task at once, with two requests open and a third in the queue, and sends no other request", async () => {
+        const task = startTask(transcribe, segments("a", SCRIBE_LIMIT + 1));
+        await vi.waitFor(() => expect(api.seen).toHaveLength(SCRIBE_LIMIT));
+
+        const last = await task.cancel();
+
+        expect(last).toMatchObject({ status: "cancelled" });
+        expect(last).not.toHaveProperty("error");
+        await settle();
+        expect(api.seen).toHaveLength(SCRIBE_LIMIT);
+        expect(logs.join("\n")).not.toContain("retrying");
+    });
+
+    it("ends the task at once while the body of an answer arrives", async () => {
+        const task = startTask(transcribe, segments("a", 1));
+        await vi.waitFor(() => expect(api.open).toHaveLength(1));
+        api.open[0].writeHead(200, { "Content-Type": "application/json" }).write("{");
+        await settle();
+
+        expect(await task.cancel()).toMatchObject({ status: "cancelled" });
+        await settle();
+        expect(api.seen).toHaveLength(1);
+    });
+
+    it("leaves the requests of another task alone, and frees its slot for them", async () => {
+        const cancelled = startTask(transcribe, segments("a", 1));
+        await vi.waitFor(() => expect(requestsOf("a")).toBe(1));
+        const other = startTask(transcribe, segments("b", 2));
+        await vi.waitFor(() => expect(requestsOf("b")).toBe(1));
+
+        expect(await cancelled.cancel()).toMatchObject({ status: "cancelled" });
+        await vi.waitFor(() => expect(requestsOf("b")).toBe(2));
+
+        answer(1);
+        answer(2);
+        await other.completion;
+        expect(other.lastCallback()).toMatchObject({ status: "success" });
+    });
+
+    it("leaves the queue at once when another task holds every slot", async () => {
+        const other = startTask(transcribe, segments("b", SCRIBE_LIMIT));
+        await vi.waitFor(() => expect(requestsOf("b")).toBe(SCRIBE_LIMIT));
+        const queued = startTask(transcribe, segments("a", 1));
+        await settle();
+
+        expect(await queued.cancel()).toMatchObject({ status: "cancelled" });
+
+        api.open.forEach((_, index) => answer(index));
+        await other.completion;
+        expect(other.lastCallback()).toMatchObject({ status: "success" });
+        expect(requestsOf("a")).toBe(0);
+    });
+
+    it("keeps the time limit of 10 minutes for a request", async () => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        const received = async (count: number) => {
+            while (api.seen.length < count) await new Promise(resolve => setImmediate(resolve));
+        };
+        const result = new ScribeTranscriber().transcribe({ audioUrl: "https://audio.invalid/a0.mp3" });
+        await received(1);
+
+        await vi.advanceTimersByTimeAsync(10 * 60 * 1000 - 1);
+        expect(logs.join("\n")).not.toContain("retrying");
+        await vi.advanceTimersByTimeAsync(1);
+        for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve));
+        expect(logs.join("\n")).toContain("retrying in 5s: The operation was aborted due to timeout");
+
+        await vi.advanceTimersByTimeAsync(5000);
+        await received(2);
+        answer(1);
+        await result;
     });
 });

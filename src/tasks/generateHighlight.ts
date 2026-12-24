@@ -22,6 +22,7 @@ import { renderAss } from '../lib/captions/assRenderer.js';
 import { ensureFonts, getFontsDir } from '../lib/captions/fonts.js';
 import type { UtteranceForCaptions, WordTiming } from '../lib/captions/types.js';
 import { getDataDir } from '../lib/dataDir.js';
+import { isCancellation } from '../lib/taskControl.js';
 
 const dataDir = getDataDir();
 
@@ -146,6 +147,7 @@ export const generateHighlight: Task<
       inputVideoWidth = res.width;
       inputVideoHeight = res.height;
     } catch (err) {
+      if (isCancellation(err)) throw err;
       console.warn(`⚠️ Failed to detect input video resolution, falling back to defaults: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
@@ -196,7 +198,7 @@ export const generateHighlight: Task<
     // Pipeline: clip audio → forced alignment (fallback: interpolation) →
     // caption timeline → .ass → subtitles filter appended after the social transform.
     let captionFilter = '';
-    let assPath: string | undefined;
+    let captionsFile: { path: string; content: string } | undefined;
     // Recorded on the result so a rendered video can always be traced back to
     // the styling that produced it, even after the config file changes.
     let captionStyle: string | undefined;
@@ -219,14 +221,15 @@ export const generateHighlight: Task<
         // Only extract clip audio and pay for forced alignment when captions are
         // actually rendered — a chip-only render never displays word timings.
         const clipAudioPath = await getFileParts(localVideoPath, segments, 'audio');
-        partProgress(isSocial ? 18 : 12);
 
         try {
+          partProgress(isSocial ? 18 : 12);
           let aligned: AlignedWord[] | null = null;
           try {
             aligned = await forcedAlign(clipAudioPath, utterancesForCaptions.map(u => u.text).join(' '));
             console.log(`🎯 Forced alignment returned ${aligned.length} words`);
           } catch (err) {
+            if (isCancellation(err)) throw err;
             console.warn(`⚠️ Forced alignment unavailable, interpolating word timings: ${err instanceof Error ? err.message : String(err)}`);
           }
           const resolved = resolveWordTimings(utterancesForCaptions, aligned);
@@ -265,12 +268,11 @@ export const generateHighlight: Task<
 
       // Random name (never caller-supplied): the path lands inside a quoted ffmpeg filter value
       const assRandomId = Math.random().toString(36).substring(2, 15);
-      assPath = path.join(dataDir, `captions-${assRandomId}.ass`);
-      await fs.promises.writeFile(assPath, ass, 'utf-8');
+      const assPath = path.join(dataDir, `captions-${assRandomId}.ass`);
+      captionsFile = { path: assPath, content: ass };
       console.log(`📝 Captions: preset '${presetId}', ${timeline.pages.length} pages, ${timeline.speakerSpans.length} speaker spans → ${assPath}`);
 
       captionFilter = `subtitles=filename='${assPath}':fontsdir='${getFontsDir()}'`;
-      partProgress(isSocial ? 20 : 15);
     }
 
     // Combine all filters in the correct order (captions burn AFTER the social transform)
@@ -284,19 +286,28 @@ export const generateHighlight: Task<
     const progressStart = isSocial ? 20 : 15;
     const progressRange = 100 - progressStart - 5; // Leave 5% for final steps
     
-    result = await splitAndUploadMedia(
-      media.videoUrl,
-      media.type,
-      segments,
-      `highlights`,
-      (_stage, progress) => partProgress(progressStart + progress * (progressRange / 100)),
-      videoFilters
-    );
-
-    // Rendered successfully — the burned-in .ass is no longer needed.
-    // On failure the file is deliberately left in dataDir for debugging.
-    if (assPath) {
-      try { fs.unlinkSync(assPath); } catch { /* best effort */ }
+    let keepCaptionsFile = false;
+    try {
+      if (captionsFile) {
+        await fs.promises.writeFile(captionsFile.path, captionsFile.content, 'utf-8');
+        partProgress(isSocial ? 20 : 15);
+      }
+      result = await splitAndUploadMedia(
+        media.videoUrl,
+        media.type,
+        segments,
+        `highlights`,
+        (_stage, progress) => partProgress(progressStart + progress * (progressRange / 100)),
+        videoFilters
+      );
+    } catch (err) {
+      // After a failure that is not a cancel, the file stays in dataDir for debugging.
+      keepCaptionsFile = !isCancellation(err);
+      throw err;
+    } finally {
+      if (captionsFile && !keepCaptionsFile) {
+        try { fs.unlinkSync(captionsFile.path); } catch { /* best effort */ }
+      }
     }
 
     const highlightResult: GenerateHighlightResult["parts"][0] = {

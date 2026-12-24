@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { errorMessage } from './errorMessage.js';
+import { isCancellation, withTimeoutAndCancel } from './taskControl.js';
 
 export interface AlignedWord {
     text: string;
@@ -20,16 +21,18 @@ async function attemptAlign(audioPath: string, text: string, apiKey: string): Pr
     form.append('file', new Blob([audio]), path.basename(audioPath));
     form.append('text', text);
 
-    const res = await fetch(ALIGN_URL, {
-        method: 'POST',
-        headers: { 'xi-api-key': apiKey },
-        body: form,
-        signal: AbortSignal.timeout(TIMEOUT_MS),
+    const json = await withTimeoutAndCancel(TIMEOUT_MS, async (signal) => {
+        const res = await fetch(ALIGN_URL, {
+            method: 'POST',
+            headers: { 'xi-api-key': apiKey },
+            body: form,
+            signal,
+        });
+        if (!res.ok) {
+            throw new AlignmentError(`forced-alignment failed: HTTP ${res.status}: ${await res.text()}`);
+        }
+        return await res.json() as { words: AlignedWord[] };
     });
-    if (!res.ok) {
-        throw new AlignmentError(`forced-alignment failed: HTTP ${res.status}: ${await res.text()}`);
-    }
-    const json = await res.json() as { words: AlignedWord[] };
     return json.words.filter(w => w.text.trim().length > 0);
 }
 
@@ -41,11 +44,12 @@ export async function forcedAlign(audioPath: string, text: string): Promise<Alig
     try {
         return await attemptAlign(audioPath, text, apiKey);
     } catch (firstError) {
+        if (isCancellation(firstError)) throw firstError;
         console.warn(`⚠️ forced-alignment attempt 1 failed, retrying once: ${errorMessage(firstError)}`);
         try {
             return await attemptAlign(audioPath, text, apiKey);
         } catch (secondError) {
-            if (secondError instanceof AlignmentError) throw secondError;
+            if (isCancellation(secondError) || secondError instanceof AlignmentError) throw secondError;
             throw new AlignmentError(`forced-alignment failed after retry: ${errorMessage(secondError)}`);
         }
     }

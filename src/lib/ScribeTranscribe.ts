@@ -1,6 +1,6 @@
 import { AsyncResource } from 'node:async_hooks';
 import dotenv from 'dotenv';
-import { abortableSleep, getTaskControl, throwIfCancelled } from './taskControl.js';
+import { TaskCancelledError, abortableSleep, getTaskControl, isCancellation, throwIfCancelled, withTimeoutAndCancel } from './taskControl.js';
 import { fetch, Agent, FormData } from "undici";
 import { CityLanguage, Transcript, Utterance, Word } from "../types.js";
 import { cityLanguageForScribeCode, getLanguageConfig } from "./language.js";
@@ -29,7 +29,7 @@ const RATE_LIMIT_BACKOFF_CAP_MS = 60_000;
 const MAX_SATURATION_WAIT_MS = 30 * 60 * 1000;
 // Hard per-request cap so a stalled request can't pin a concurrency slot.
 // undici's default headersTimeout would give up at 5 minutes; the dispatcher
-// below raises it so this AbortSignal is the single effective bound.
+// below raises it so the request's own time limit is the single effective bound.
 const SCRIBE_REQUEST_TIMEOUT_MS = 10 * 60 * 1000;
 
 const scribeDispatcher = new Agent({
@@ -220,6 +220,8 @@ type TranscribeRequest = {
     reject: (error: Error) => void;
     /** The caller's async context: the queue may start the request from another task's. */
     scope: AsyncResource;
+    /** Ends the queue's own listener on the cancel signal. The open request then listens itself. */
+    stopQueueListener: () => void;
 }
 
 export class ScribeTranscriber {
@@ -230,15 +232,24 @@ export class ScribeTranscriber {
     private pausedUntil = 0;
 
     async transcribe(request: { audioUrl: string; label?: string; language?: CityLanguage }): Promise<Transcript> {
+        throwIfCancelled();
         return new Promise((resolve, reject) => {
-            this.queue.push({
+            const cancelSignal = getTaskControl()?.cancel.signal;
+            const onCancel = () => {
+                this.queue = this.queue.filter(waiting => waiting !== queued);
+                reject(new TaskCancelledError('Cancelled in the transcription queue'));
+            };
+            const queued: TranscribeRequest = {
                 audioUrl: request.audioUrl,
                 label: request.label ?? request.audioUrl.split('/').pop() ?? request.audioUrl,
                 languageCode: getLanguageConfig(request.language).scribeCode,
                 resolve,
                 reject,
                 scope: new AsyncResource('ScribeTranscribe'),
-            });
+                stopQueueListener: () => cancelSignal?.removeEventListener('abort', onCancel),
+            };
+            this.queue.push(queued);
+            cancelSignal?.addEventListener('abort', onCancel, { once: true });
             this.processQueue();
         });
     }
@@ -250,6 +261,7 @@ export class ScribeTranscriber {
 
         this.activeTranscriptions++;
         const request = this.queue.shift()!;
+        request.stopQueueListener();
 
         try {
             await request.scope.runInAsyncScope(async () => {
@@ -319,6 +331,7 @@ export class ScribeTranscriber {
             if (!result.retryable || failures >= MAX_ATTEMPTS) {
                 throw result.error;
             }
+            throwIfCancelled();
 
             const delayMs = BASE_RETRY_DELAY_MS * Math.pow(2, failures - 1);
             console.log(`[Scribe] ${label}: request failed (attempt ${failures}/${MAX_ATTEMPTS}), retrying in ${Math.round(delayMs / 1000)}s: ${errorMessage(result.error)}`);
@@ -345,29 +358,32 @@ export class ScribeTranscriber {
         form.append("source_url", audioUrl);
 
         try {
-            const response = await fetch(SCRIBE_API_URL, {
-                method: "POST",
-                headers: { "xi-api-key": apiKey },
-                body: form,
-                signal: AbortSignal.timeout(SCRIBE_REQUEST_TIMEOUT_MS),
-                dispatcher: scribeDispatcher,
+            return await withTimeoutAndCancel(SCRIBE_REQUEST_TIMEOUT_MS, async (signal) => {
+                const response = await fetch(SCRIBE_API_URL, {
+                    method: "POST",
+                    headers: { "xi-api-key": apiKey },
+                    body: form,
+                    signal,
+                    dispatcher: scribeDispatcher,
+                });
+
+                if (response.ok) {
+                    return { ok: true, response: await response.json() as ScribeResponse };
+                }
+
+                const body = await response.text().catch(() => "");
+                const retryAfterSeconds = parseInt(response.headers.get("retry-after") ?? "", 10);
+                return {
+                    ok: false,
+                    retryable: response.status >= 500,
+                    rateLimited: response.status === 429,
+                    retryAfterMs: Number.isNaN(retryAfterSeconds) ? undefined : retryAfterSeconds * 1000,
+                    error: new Error(`Scribe API returned ${response.status}: ${body.slice(0, 500)}`),
+                };
             });
-
-            if (response.ok) {
-                return { ok: true, response: await response.json() as ScribeResponse };
-            }
-
-            const body = await response.text().catch(() => "");
-            const retryAfterSeconds = parseInt(response.headers.get("retry-after") ?? "", 10);
-            return {
-                ok: false,
-                retryable: response.status >= 500,
-                rateLimited: response.status === 429,
-                retryAfterMs: Number.isNaN(retryAfterSeconds) ? undefined : retryAfterSeconds * 1000,
-                error: new Error(`Scribe API returned ${response.status}: ${body.slice(0, 500)}`),
-            };
         } catch (error) {
-            // Network failures, timeouts (AbortSignal or dispatcher header/body
+            if (isCancellation(error)) throw error;
+            // Network failures, timeouts (our own limit or dispatcher header/body
             // timeouts), and truncated/unparseable 200 bodies are all retryable
             return { ok: false, retryable: true, error: error as Error };
         }

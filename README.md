@@ -207,7 +207,7 @@ See [PGSync Setup Guide](docs/pgsync-setup.md) for detailed configuration.
 
 ### Task-Specific Configuration
 - `SCRIBE_MAX_CONCURRENT_TRANSCRIPTIONS` (default: 15) - Maximum concurrent transcription requests per process; account-wide overflow returns 429s, which are retried with backoff
-- `PYANNOTE_MAX_CONCURRENT_DIARIZATIONS` (default: 5) - Maximum concurrent diarization tasks
+- `PYANNOTE_MAX_CONCURRENT_DIARIZATIONS` (default: 5) - Maximum concurrent diarization tasks; a cancelled task gives its place away while its job still runs at pyannote
 - `YTDLP_AUTO_UPDATE` - Set to `false` to pin the configured/bundled yt-dlp binary (useful for reproducible checks); updates are enabled by default
 - `YTDLP_PROXY` - Residential proxy for yt-dlp lookups and downloads ([pi-proxy](https://github.com/schemalabz/pi-proxy))
 - `LIVESTREAM_DOWNLOAD_MAX_WAIT_MS` (default: 5400000 = 90min) - How long a download task retries while a just-ended livestream VOD is still processing
