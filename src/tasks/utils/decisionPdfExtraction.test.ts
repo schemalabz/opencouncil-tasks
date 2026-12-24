@@ -140,11 +140,29 @@ describe('downloadPdfAsBuffer', () => {
         expect(fetchMock).toHaveBeenCalledTimes(1);
     });
 
-    it('does not try again after a network error', async () => {
-        const down = new TypeError('fetch failed');
-        fetchMock.mockRejectedValueOnce(down);
-        expect(await outcome('a')).toBe(down);
-        expect(fetchMock).toHaveBeenCalledTimes(1);
+    it.each([
+        ['before the answer', async () => { throw new TypeError('fetch failed'); }],
+        ['in the middle of the body', async () => new Response(new ReadableStream({ start: c => c.error(new TypeError('terminated')) }))],
+    ])('tries again when the connection breaks %s, and holds no other download', async (_name, broken) => {
+        fetchMock.mockImplementationOnce(broken).mockImplementation(async () => pdf());
+        const first = outcome('a');
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(await outcome('b')).toBe('pdf');
+        expect(elapsed()).toBe(1_000);
+        await vi.runAllTimersAsync();
+        expect(await first).toBe('pdf');
+        expect(elapsed()).toBe(5_000);
+    });
+
+    it('gives up on a broken connection after three tries, with the reason', async () => {
+        const down = new TypeError('fetch failed', { cause: new Error('connect ETIMEDOUT') });
+        fetchMock.mockRejectedValue(down);
+        const result = outcome('a');
+        await vi.runAllTimersAsync();
+        const error = await result as Error;
+        expect(error.message).toBe(`Failed to download PDF from https://${host}/a: fetch failed (connect ETIMEDOUT) (tries: 3, waited 15s)`);
+        expect(error.cause).toBe(down);
+        expect(fetchMock).toHaveBeenCalledTimes(3);
     });
 
     it('holds the other downloads from the host that refused, and no other host', async () => {

@@ -9,6 +9,7 @@ import path from 'path';
 import { sameDecisionNumber } from './decisionNumberCompare.js';
 import type { DecisionWarning } from './decisionValidation.js';
 import { assertFetchableUrl } from '../../lib/fetchableUrl.js';
+import { errorMessage } from '../../lib/errorMessage.js';
 import { abortableSleep, getTaskControl, throwIfCancelled } from '../../lib/taskControl.js';
 
 // --- PDF download ---
@@ -27,7 +28,9 @@ export function adaToPdfUrl(ada: string): string {
 }
 
 const MAX_DOWNLOAD_TRIES = 6;
-const BASE_HOLD_MS = 5_000;
+/** A connection that breaks this many times is down, and more tries only delay the poll. */
+const MAX_NETWORK_FAILURES = 3;
+const BASE_WAIT_MS = 5_000;
 const MAX_BACKOFF_MS = 60_000;
 /** The longest time that one download waits, over all its tries. */
 const MAX_DOWNLOAD_WAIT_MS = 3 * 60_000;
@@ -47,30 +50,54 @@ function retryAfterMs(header: string | null): number | undefined {
     return Number.isNaN(ms) ? undefined : ms;
 }
 
-/** Fetches, and tries again after a 429. Every other answer and every network error goes to the caller at once. */
-async function fetchWhenAdmitted(source: string, host: string): Promise<Response> {
+/**
+ * Downloads, and tries again after a 429 or a network error. Every other HTTP error fails at once.
+ * A network error holds no other download: it says nothing about the limit of the host.
+ */
+async function downloadWithRetries(source: string, host: string): Promise<Buffer> {
     let waitedMs = 0;
+    let networkFailures = 0;
+    const wait = async (ms: number) => {
+        const waitMs = Math.min(ms, MAX_DOWNLOAD_WAIT_MS - waitedMs);
+        await abortableSleep(waitMs, getTaskControl()?.cancel.signal);
+        waitedMs += waitMs;
+        throwIfCancelled();
+    };
+
     for (let tries = 1; ; tries++) {
         // Another download can renew the hold during the wait, so look again after each one.
         for (let holdMs; (holdMs = (heldUntil.get(host) ?? 0) - Date.now()) > 0 && waitedMs < MAX_DOWNLOAD_WAIT_MS;) {
-            const waitMs = Math.min(holdMs + Math.random() * RELEASE_SPREAD_MS, MAX_DOWNLOAD_WAIT_MS - waitedMs);
-            await abortableSleep(waitMs, getTaskControl()?.cancel.signal);
-            waitedMs += waitMs;
-            throwIfCancelled();
+            await wait(holdMs + Math.random() * RELEASE_SPREAD_MS);
         }
 
-        const response = await fetch(source);
-        if (response.status !== 429) return response;
+        const failure = (reason: string, note = '', cause?: unknown) => new Error(
+            `Failed to download PDF from ${source}: ${reason} (tries: ${tries}, waited ${Math.round(waitedMs / 1000)}s${note})`, { cause });
+
+        let response: Response;
+        try {
+            response = await fetch(source);
+            // The connection can also break in the middle of the body.
+            if (response.ok) return Buffer.from(await response.arrayBuffer());
+        } catch (error) {
+            networkFailures++;
+            if (networkFailures >= MAX_NETWORK_FAILURES || tries >= MAX_DOWNLOAD_TRIES || waitedMs >= MAX_DOWNLOAD_WAIT_MS) {
+                throw failure(errorMessage(error), '', error);
+            }
+            console.log(`Download of ${source} failed (try ${tries}): ${errorMessage(error)}`);
+            await wait(BASE_WAIT_MS * networkFailures);
+            continue;
+        }
+        const status = `HTTP ${response.status} ${response.statusText}`;
+        if (response.status !== 429) throw new Error(`Failed to download PDF from ${source}: ${status}`);
         await response.body?.cancel();
 
         const askedMs = retryAfterMs(response.headers.get('retry-after'));
         const leftMs = MAX_DOWNLOAD_WAIT_MS - waitedMs;
         if (tries >= MAX_DOWNLOAD_TRIES || leftMs <= 0 || (askedMs ?? 0) > leftMs) {
-            const asked = askedMs === undefined ? '' : `, the host asks for a wait of ${Math.round(askedMs / 1000)}s`;
-            throw new Error(`Failed to download PDF from ${source}: HTTP ${response.status} ${response.statusText} (tries: ${tries}, waited ${Math.round(waitedMs / 1000)}s${asked})`);
+            throw failure(status, askedMs === undefined ? '' : `, the host asks for a wait of ${Math.round(askedMs / 1000)}s`);
         }
         // The floor keeps a `Retry-After: 0` from using all the tries at once.
-        const holdMs = Math.max(BASE_HOLD_MS, askedMs ?? Math.min(MAX_BACKOFF_MS, BASE_HOLD_MS * 2 ** (tries - 1)));
+        const holdMs = Math.max(BASE_WAIT_MS, askedMs ?? Math.min(MAX_BACKOFF_MS, BASE_WAIT_MS * 2 ** (tries - 1)));
         heldUntil.set(host, Math.max(heldUntil.get(host) ?? 0, Date.now() + holdMs));
         console.log(`HTTP 429 for ${source} (try ${tries}/${MAX_DOWNLOAD_TRIES}): holding downloads from ${host} for ${Math.round(holdMs / 1000)}s`);
     }
@@ -88,12 +115,7 @@ export async function downloadPdfAsBuffer(source: string): Promise<Buffer> {
 
     const { host } = assertFetchableUrl(source, 'pdfUrl');
     console.log(`Downloading file from ${source}...`);
-    const response = await fetchWhenAdmitted(source, host);
-    if (!response.ok) {
-        throw new Error(`Failed to download PDF from ${source}: HTTP ${response.status} ${response.statusText}`);
-    }
-    const arrayBuffer = await response.arrayBuffer();
-    const buffer = Buffer.from(arrayBuffer);
+    const buffer = await downloadWithRetries(source, host);
     console.log(`Downloaded file: ${(buffer.length / 1024).toFixed(0)} KB`);
     return buffer;
 }
