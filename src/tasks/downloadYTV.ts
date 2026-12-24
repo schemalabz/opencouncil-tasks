@@ -3,16 +3,14 @@ import dotenv from "dotenv";
 import path from "path";
 import fs from "fs";
 import cp from "child_process";
-import { promisify } from "util";
 import { randomUUID } from "crypto";
 import { Readable } from "stream";
 import { pipeline as streamPipeline } from "stream/promises";
 import type { ReadableStream } from "stream/web";
-import { ffmpegPath } from '../lib/ffmpegPath.js';
-import { childEnv } from '../lib/childEnv.js';
 import { assertFetchableUrl } from '../lib/fetchableUrl.js';
-import { isCancellation } from '../lib/taskControl.js';
-import { YtDlp, helpers as ytdlpHelpers, type FormatOptions, type VideoProgress } from "ytdlp-nodejs";
+import { ChildProcessError, runChild, runFfmpeg, type RunChildOptions } from '../lib/childProcess.js';
+import { abortableSleep, getTaskControl, isCancellation } from '../lib/taskControl.js';
+import { helpers as ytdlpHelpers } from "ytdlp-nodejs";
 import { getMediaDurationSeconds, probeVideoTiming } from "./utils/mediaOperations.js";
 import { isSpacesUrl } from "./utils/spacesUrl.js";
 import {
@@ -208,7 +206,7 @@ export async function downloadUntilComplete(
         const info = await Promise.resolve(deps.getInfo(url)).catch((err): VideoInfo => {
             // The lookup is where an unsupported page, an embed-only or DRM video shows up;
             // the download would only fail the same way, after the whole wait.
-            if (isPermanentMediaError(err)) throw err;
+            if (isCancellation(err) || isPermanentMediaError(err)) throw err;
             console.warn(`[download-complete] ${shownUrl}: could not fetch video info (${(err as Error).message})` +
                 (lastKnownDurationSec === undefined ? ' — completeness check skipped this attempt' : ` — using last known duration ${Math.round(lastKnownDurationSec)}s`));
             return {};
@@ -288,7 +286,6 @@ export async function downloadUntilComplete(
     );
 }
 
-const execFileAsync = promisify(cp.execFile);
 const LOOKUP_TIMEOUT_MS = 60_000;
 
 /**
@@ -314,9 +311,10 @@ async function lookupMedia(url: string): Promise<MediaInfo> {
     // Without a timeout a hung fetch (proxy blackhole) would stall the attempt loop forever
     // and wedge the sampler's in-flight guard.
     try {
-        const { stdout } = await withYtDlpBinary(() => execFileAsync(ytdlpBinary(), args, { timeout: LOOKUP_TIMEOUT_MS }));
+        const { stdout } = await withYtDlpBinary(() => runYtDlp(args, { timeoutMs: LOOKUP_TIMEOUT_MS }));
         return parseMediaInfo(stdout);
     } catch (err) {
+        if (isCancellation(err)) throw err;
         throw ytDlpFailure(err, { proxy, timeoutMs: LOOKUP_TIMEOUT_MS });
     }
 }
@@ -361,6 +359,7 @@ class MediaSource {
         try {
             this.info = await lookupMedia(this.url);
         } catch (err) {
+            if (isCancellation(err)) throw err;
             const { permanent, hint, reason } = classifyMediaError(err);
             // A media file downloaded without yt-dlp before it was asked first: a lookup that
             // fails for any passing reason (yt-dlp broken or blocked) must not stop one now.
@@ -512,7 +511,8 @@ async function acquireDownload(youtubeUrl: string, onProgress: ProgressFn, taskL
                 dropCachedMedia: () => { if (release) dropCachedMedia(source.cacheKey()); },
                 downloadedBytes: () => downloadedBytes(source.cacheKey()),
                 isRetryable: (err) => !isCancellation(err) && source.isRetryable(err),
-                sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+                // After an early wake the lookup of the next attempt stops the task
+                sleep: (ms) => abortableSleep(ms, getTaskControl()?.cancel.signal),
                 now: () => Date.now(),
             },
             completeDownloadConfig(),
@@ -726,26 +726,6 @@ export function parseLoudnormStats(stderr: string): LoudnormStats {
     };
 }
 
-function runFfmpeg(args: string[]): Promise<{ stderr: string }> {
-    const ffmpegBin = ffmpegPath();
-    return new Promise((resolve, reject) => {
-        const proc = cp.spawn(ffmpegBin, args, {
-            windowsHide: true,
-            stdio: ['pipe', 'pipe', 'pipe'],
-            env: childEnv(),
-        });
-
-        let stderr = '';
-        proc.stderr.on('data', (data) => { stderr += data.toString(); });
-
-        proc.on('close', (code) => {
-            if (code === 0) resolve({ stderr });
-            else reject(new Error(`FFmpeg exited with code ${code}: ${stderr.slice(-500)}`));
-        });
-        proc.on('error', reject);
-    });
-}
-
 /**
  * Prepare a task-local recording: audio-only sources stay MP3; video keeps the
  * existing normalization and timestamp correction. Return the prepared path because
@@ -793,7 +773,7 @@ async function prepareMedia(filePath: string, { normalizeLoudness }: { normalize
         await rewrite(rebuildVideoDts);
     } catch (err) {
         // The shift correction must not fail the transcription: the file then plays as downloaded
-        if (!rebuildVideoDts) throw err;
+        if (!rebuildVideoDts || isCancellation(err)) throw err;
         console.warn(`[video-start] ${filename}: rebuilding the video decode timestamps failed, leaving the shift uncorrected: ${(err as Error).message}`);
         rebuildVideoDts = false;
         if (!loudnormFilter) return { combined: filePath, mediaRewritten: false };
@@ -840,6 +820,7 @@ async function measureVideoStartShift(filePath: string): Promise<{ shift: number
         const raw = await probeVideoTiming(filePath, { ignoreEditList: true });
         return { shift: parseVideoStartShift(presented.startTime, raw.startTime), frameSeconds: parseFrameSeconds(presented.avgFrameRate), hasVideo: true };
     } catch (err) {
+        if (isCancellation(err)) throw err;
         console.warn(`[video-start] ${path.basename(filePath)}: could not measure the video start shift, leaving it uncorrected: ${(err as Error).message}`);
         return null;
     }
@@ -943,46 +924,8 @@ const extractSoundFromMP4 = async (inputPath: string, outputPath: string): Promi
         args.splice(args.length - 1, 0, '-af', 'highpass=f=200, lowpass=f=3000');
     }
 
-    const ffmpegBin = ffmpegPath();
-
-    console.log(`Executing ffmpeg command: ${ffmpegBin} ${args.join(' ')}`);
-
-    return new Promise<void>((resolve, reject) => {
-        const ffmpegProcess = cp.spawn(ffmpegBin, args, {
-            windowsHide: true,
-            stdio: ['pipe', 'pipe', 'pipe'],
-            env: childEnv(),
-        });
-
-        let stdoutData = '';
-        let stderrData = '';
-
-        ffmpegProcess.stdout.on('data', (data) => {
-            stdoutData += data.toString();
-        });
-
-        ffmpegProcess.stderr.on('data', (data) => {
-            stderrData += data.toString();
-        });
-
-        ffmpegProcess.on('close', (code) => {
-            if (code === 0) {
-                const audioSize = fs.statSync(outputPath).size;
-                console.log(`Extracted audio: ${formatBytes(audioSize)} -> ${path.basename(outputPath)}`);
-                resolve();
-            } else {
-                console.error(`FFmpeg process failed with code ${code}`);
-                console.error(`FFmpeg stdout (last 500 chars): ${stdoutData.slice(-500)}`);
-                console.error(`FFmpeg stderr (last 2000 chars): ${stderrData.slice(-2000)}`);
-                reject(new Error(`FFmpeg process exited with code ${code}`));
-            }
-        });
-
-        ffmpegProcess.on('error', (err) => {
-            console.error(`FFmpeg process error: ${err.message}`);
-            reject(err);
-        });
-    });
+    await runFfmpeg(args);
+    console.log(`Extracted audio: ${formatBytes(fs.statSync(outputPath).size)} -> ${path.basename(outputPath)}`);
 }
 
 
@@ -1060,6 +1003,21 @@ async function withYtDlpBinary<T>(call: () => Promise<T>): Promise<T> {
     finally { activeYtDlpCalls--; }
 }
 
+/**
+ * Runs yt-dlp with the children it starts. The error of a failed run carries the whole
+ * stderr behind the prefix that ytDlpFailure reads, so pass it there before it travels.
+ */
+async function runYtDlp(args: string[], options: Pick<RunChildOptions, 'timeoutMs' | 'onOutput'>): Promise<{ stdout: string }> {
+    try {
+        return await runChild(ytdlpBinary(), args, { ...options, killGroup: true });
+    } catch (err) {
+        if (err instanceof ChildProcessError) err.message = `yt-dlp exited with code ${err.code}: ${err.stderr}`;
+        throw err;
+    }
+}
+
+// Not a child of one task: other tasks wait for the same update, and killing it could
+// leave a half-written binary. So a cancel does not stop it.
 async function updateYtDlp(): Promise<void> {
     // The retry loop calls the downloader once per attempt; re-checking for a yt-dlp
     // update on each of up to ~30 attempts adds a network round-trip (up to 60s) per
@@ -1129,11 +1087,6 @@ async function downloadWithYtDlp(
     // Try to update yt-dlp before downloading
     await updateYtDlp();
 
-    const ytdlp = new YtDlp({
-        binaryPath: ytdlpBinary(),
-        // we still rely on ffmpeg-static for audio extraction; yt-dlp uses system ffmpeg only if needed
-    });
-
     const proxy = mediaProxy();
     const outputDir = path.dirname(outputPath);
     const baseName = path.basename(outputPath, path.extname(outputPath));
@@ -1147,50 +1100,58 @@ async function downloadWithYtDlp(
     // per-tick write floods the (non-TTY) container/app logs — thousands of lines that rotate out
     // our meaningful ones. A carriage-return progress bar only works in a TTY, so we snapshot instead.
     let lastProgressLog = 0;
-    const ytOptions: FormatOptions<'videoonly'> = {
-        output: outputTemplate,
-        // The extension-free split pair is for Vimeo, which serves only separate HLS video and
-        // audio streams, both ext=mp4: the alternatives before it match neither.
-        format: `bestvideo[height<=${DEFAULT_VIDEO_QUALITY}][ext=mp4]+bestaudio[ext=m4a]/best[height<=${DEFAULT_VIDEO_QUALITY}][ext=mp4]` +
-            `/bestvideo[height<=${DEFAULT_VIDEO_QUALITY}]+bestaudio/best`,
-        onProgress: (p: VideoProgress) => {
-            if (onProgress && p.total > 0) {
-                const pct = (p.downloaded / p.total) * 100;
-                const now = Date.now();
-                if (now - lastProgressLog >= 15_000) {
-                    lastProgressLog = now;
-                    console.log(`[yt-dlp] ${videoId}: ${pct.toFixed(0)}% (${formatBytes(p.downloaded)} / ${formatBytes(p.total)})`);
-                }
-                // onProgress may throw TaskCancelledError (universal cancellation
-                // checkpoint). Swallow it here: this callback runs inside a
-                // stdout 'data' event handler and a synchronous throw would be an
-                // uncaught exception. Cancellation takes effect at the next
-                // stage-boundary checkpoint after downloadAsync resolves.
-                try {
-                    onProgress('yt-dlp', pct);
-                } catch {
-                    // intentionally swallowed — see comment above
-                }
-            }
-        },
-        // yt-dlp auto-detects Deno (provisioned via the image/flake) to solve YouTube's
-        // JS challenge; no '--js-runtimes node' — node here is v20, below EJS's >= 22 floor.
-        // --no-playlist: a watch URL carrying &list= would otherwise download every playlist
-        // entry into this video's output template (same guard as getInfo).
-        // A single-file fallback (e.g. WebM) never runs the merger. Remux it too,
-        // so successful downloads honor the same .mp4 cache contract as split streams.
-        additionalOptions: ['--merge-output-format', 'mp4', '--remux-video', 'mp4', '--no-playlist'],
+    const reportProgress = (output: string) => {
+        const p = ytdlpHelpers.stringToProgress(output);
+        if (!p || !onProgress || !(p.total > 0)) return;
+        const pct = (p.downloaded / p.total) * 100;
+        const now = Date.now();
+        if (now - lastProgressLog >= 15_000) {
+            lastProgressLog = now;
+            console.log(`[yt-dlp] ${videoId}: ${pct.toFixed(0)}% (${formatBytes(p.downloaded)} / ${formatBytes(p.total)})`);
+        }
+        // onProgress may throw TaskCancelledError (universal cancellation checkpoint).
+        // Swallow it here: this callback runs inside a stdout 'data' event handler and a
+        // synchronous throw would be an uncaught exception. The same cancel stops the
+        // process, and the run rejects.
+        try {
+            onProgress('yt-dlp', pct);
+        } catch {
+            // intentionally swallowed — see comment above
+        }
     };
 
-    // Use env proxy if available
-    if (proxy) {
-        ytOptions.proxy = proxy;
-    }
+    const ffmpegLocation = ytdlpHelpers.findFFmpegBinary();
+    const args = [
+        ...ytdlpHelpers.createArgs({
+            output: outputTemplate,
+            // Use env proxy if available
+            ...(proxy && { proxy }),
+            // yt-dlp auto-detects Deno (provisioned via the image/flake) to solve YouTube's
+            // JS challenge; no '--js-runtimes node' — node here is v20, below EJS's >= 22 floor.
+            // --no-playlist: a watch URL carrying &list= would otherwise download every playlist
+            // entry into this video's output template (same guard as getInfo).
+            // A single-file fallback (e.g. WebM) never runs the merger. Remux it too,
+            // so successful downloads honor the same .mp4 cache contract as split streams.
+            additionalOptions: ['--merge-output-format', 'mp4', '--remux-video', 'mp4', '--no-playlist'],
+        }),
+        ...(ffmpegLocation ? ['--ffmpeg-location', ffmpegLocation] : []),
+        '--progress-template', ytdlpHelpers.PROGRESS_STRING,
+        // The extension-free split pair is for Vimeo, which serves only separate HLS video and
+        // audio streams, both ext=mp4: the alternatives before it match neither.
+        '-f', `bestvideo[height<=${DEFAULT_VIDEO_QUALITY}][ext=mp4]+bestaudio[ext=m4a]/best[height<=${DEFAULT_VIDEO_QUALITY}][ext=mp4]` +
+            `/bestvideo[height<=${DEFAULT_VIDEO_QUALITY}]+bestaudio/best`,
+        youtubeUrl,
+    ];
 
     console.log(`Downloading via yt-dlp: ${loggableUrl(youtubeUrl)}`);
     try {
-        await withYtDlpBinary(() => ytdlp.downloadAsync(youtubeUrl, ytOptions));
+        await withYtDlpBinary(() => runYtDlp(args, { onOutput: reportProgress }));
     } catch (err) {
+        if (isCancellation(err)) {
+            // The next request for this video must not resume or reuse a partial file
+            dropCachedMedia(videoId);
+            throw err;
+        }
         throw ytDlpFailure(err, { proxy });
     }
 

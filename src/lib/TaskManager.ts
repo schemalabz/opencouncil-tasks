@@ -317,8 +317,8 @@ export class TaskManager {
 
     /**
      * Cancel a task. Queued tasks are removed immediately ('cancelled');
-     * running tasks get their signal aborted and finish cooperatively at the
-     * next checkpoint ('cancelling'). Returns null for unknown/finished ids.
+     * running tasks get their signal aborted ('cancelling'): it stops their child
+     * processes (see runChild), and the rest finishes at the next checkpoint. Returns null for unknown/finished ids.
      */
     public cancelTask(taskId: string): 'cancelling' | 'cancelled' | null {
         const queuedIndex = this.taskQueue.findIndex(t => t.taskId === taskId);

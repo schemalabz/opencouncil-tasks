@@ -4,6 +4,7 @@ import { Router } from 'express';
 import PyannoteDiarizer, { isValidMatch, PLACEHOLDER_VOICEPRINT_LABEL, PYANNOTE_ERROR_FIELD_MAX_CHARS, PyannoteHttpError, pickDiarizationTimeline, type IdentifyResponse } from './PyannoteDiarize.js';
 import { CallbackServer } from './CallbackServer.js';
 import { getRunState, runWithRunState } from './telemetry/context.js';
+import { TaskCancelledError, newTaskControl, runWithTaskControl } from './taskControl.js';
 import { Diarization } from '../types.js';
 
 // The module reads its settings when it loads. No test reaches the address: fetch is a stub.
@@ -269,6 +270,55 @@ describe('PyannoteDiarizer', () => {
             releases.slice(1).forEach(release => release());
             await settle();
             await Promise.all([a, b]);
+        });
+    });
+
+    describe('a cancelled task', () => {
+        const startedJob = () => vi.fn().mockImplementation(async () => new Response(JSON.stringify({ jobId: 'job', status: 'created' })));
+        const settle = () => new Promise(resolve => setTimeout(resolve, 10));
+
+        it('stops waiting for its callback, and frees the slot for the next request', async () => {
+            vi.spyOn(console, 'log').mockImplementation(() => { });
+            const fetchStub = startedJob();
+            vi.stubGlobal('fetch', fetchStub);
+            const diarizer = new PyannoteDiarizer();
+            const cancelled = newTaskControl('a');
+            const other = newTaskControl('b');
+
+            // Task A fills both slots; task B's request waits in the queue.
+            const a = runWithTaskControl(cancelled, () => diarizer.diarize([{ url: 'a0', start: 0 }, { url: 'a1', start: 1 }]));
+            const b = runWithTaskControl(other, () => diarizer.diarize([{ url: 'b0', start: 0 }]));
+            const aRejects = expect(a).rejects.toBeInstanceOf(TaskCancelledError);
+            const bRejects = expect(b).rejects.toBeInstanceOf(TaskCancelledError);
+            await settle();
+            expect(fetchStub).toHaveBeenCalledTimes(2);
+
+            cancelled.cancel.abort();
+            await aRejects;
+            await settle();
+            expect(fetchStub).toHaveBeenCalledTimes(3);
+
+            other.cancel.abort();
+            await bRejects;
+        });
+
+        it('leaves the queue without starting a job', async () => {
+            vi.spyOn(console, 'log').mockImplementation(() => { });
+            const fetchStub = startedJob();
+            vi.stubGlobal('fetch', fetchStub);
+            const diarizer = new PyannoteDiarizer();
+            const running = newTaskControl('a');
+            const queued = newTaskControl('b');
+            const a = runWithTaskControl(running, () => diarizer.diarize([{ url: 'a0', start: 0 }, { url: 'a1', start: 1 }]));
+            const b = runWithTaskControl(queued, () => diarizer.diarize([{ url: 'b0', start: 0 }]));
+            await settle();
+
+            queued.cancel.abort();
+            await expect(b).rejects.toBeInstanceOf(TaskCancelledError);
+            running.cancel.abort();
+            await expect(a).rejects.toBeInstanceOf(TaskCancelledError);
+            await settle();
+            expect(fetchStub).toHaveBeenCalledTimes(2);
         });
     });
 });
