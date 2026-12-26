@@ -1,4 +1,4 @@
-import { isUsingMinIO } from "../../utils.js";
+import { isLocalStorage, isPathStyleStorage } from "../../utils.js";
 
 /**
  * Single source of truth for the relationship between a public file URL and our Spaces
@@ -15,8 +15,9 @@ import { isUsingMinIO } from "../../utils.js";
  * S3 client so there is no separate URL to configure — or to get wrong.
  *
  * Production: Spaces serves virtual-hosted URLs, `https://<bucket>.<endpoint-host>/<key>`.
- * Development: MinIO is not publicly reachable, so objects are served through this app's
- * `/dev/files/:bucket/*` proxy, which external services (Pyannote) reach via PUBLIC_URL.
+ * PR previews: their shared storage has one host, `https://<endpoint-host>/<bucket>/<key>`.
+ * Development: a local storage is not publicly reachable, so objects are served through this
+ * app's `/dev/files/:bucket/*` proxy, which external services (Pyannote) reach via PUBLIC_URL.
  *
  * These are origin URLs, never the CDN edge: we hand them to services that fetch an object
  * once (Pyannote, Scribe, Mux) and to `overwriteSpacesObject`, where an edge cache could
@@ -28,11 +29,12 @@ export function spacesPublicBase(): string | undefined {
     const endpoint = process.env.DO_SPACES_ENDPOINT;
     if (!bucket || !endpoint) return undefined;
 
-    if (isUsingMinIO()) {
+    if (isLocalStorage()) {
         const appBase = process.env.PUBLIC_URL || `http://localhost:${process.env.PORT || 3000}`;
         return `${appBase.replace(/\/+$/, "")}/dev/files/${bucket}`;
     }
-    return `https://${bucket}.${new URL(endpoint).host}`;
+    const { host } = new URL(endpoint);
+    return isPathStyleStorage() ? `https://${host}/${bucket}` : `https://${bucket}.${host}`;
 }
 
 /**

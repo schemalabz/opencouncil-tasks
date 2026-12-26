@@ -2,7 +2,9 @@ name: Deploy PR Preview
 
 on:
   pull_request_target:
-    types: [opened, synchronize, reopened]
+    # `labeled` lets the preview-large-files label raise the storage limit on an
+    # already-open PR; the gate skips every other label event.
+    types: [opened, synchronize, reopened, labeled]
 
 permissions:
   pull-requests: write
@@ -22,6 +24,7 @@ jobs:
   # with write access deploy automatically via 'preview-auto', everyone
   # else (forks, dependabot) goes through the reviewer-gated 'preview'.
   gate:
+    if: github.event.action != 'labeled' || github.event.label.name == 'preview-large-files'
     name: Determine Deploy Environment
     runs-on: ubuntu-latest
     outputs:
@@ -169,6 +172,8 @@ jobs:
           PREVIEW_HOST: ${{ secrets.PREVIEW_HOST }}
           PREVIEW_USER: ${{ secrets.PREVIEW_USER || 'opencouncil' }}
           STORE_PATH: ${{ steps.store-path.outputs.path }}
+          # Files of this preview may go over the limit that all previews share.
+          LARGE_FILES: ${{ contains(github.event.pull_request.labels.*.name, 'preview-large-files') && '--large-files' || '' }}
         run: |
           set -euo pipefail
 
@@ -186,7 +191,7 @@ jobs:
           # The droplet pulls the build from Cachix automatically (configured as a substituter).
           # Just SSH in and create the preview — nix-store --realise is called by the create script.
           echo "Creating/updating preview instance..."
-          $SSH_CMD "sudo opencouncil-tasks-preview-create '$PR_NUM' '$STORE_PATH'"
+          $SSH_CMD "sudo opencouncil-tasks-preview-create '$PR_NUM' '$STORE_PATH' $LARGE_FILES"
 
           echo "### Preview Deployed" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY

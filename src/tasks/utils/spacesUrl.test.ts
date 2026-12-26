@@ -80,8 +80,18 @@ describe("spacesPublicBase", () => {
         expect(spacesPublicBase()).toBe(ORIGIN);
     });
 
-    it("derives the dev proxy base from PUBLIC_URL when the endpoint is MinIO", () => {
-        // MinIO is not publicly reachable, so objects are addressed through this app.
+    it("has the bucket in the path on the shared storage of the previews", () => {
+        process.env.DO_SPACES_BUCKET = "opencouncil-tasks-pr-7";
+        process.env.DO_SPACES_ENDPOINT = "https://storage.opencouncil.dev";
+        process.env.DO_SPACES_PATH_STYLE = "true";
+        const url = "https://storage.opencouncil.dev/opencouncil-tasks-pr-7/audio/a.mp3";
+        expect(spacesUrlForKey("audio/a.mp3")).toBe(url);
+        expect(spacesKeyForUrl(url)).toBe("audio/a.mp3");
+        expect(isSpacesUrl("https://storage.opencouncil.dev/opencouncil-tasks-pr-70/audio/a.mp3")).toBe(false);
+    });
+
+    it("derives the dev proxy base from PUBLIC_URL when the storage is local", () => {
+        // A local storage is not publicly reachable, so objects are addressed through this app.
         process.env.DO_SPACES_BUCKET = "opencouncil-dev";
         process.env.DO_SPACES_ENDPOINT = "http://localhost:9100";
         process.env.PUBLIC_URL = "https://abc123.ngrok.app";

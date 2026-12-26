@@ -101,6 +101,11 @@ exec ${pkgs.nodejs}/bin/node dist/server.js
 EOF
             chmod +x $out/start.sh
 
+            # The preview server gives a storage key only to a build with this file: an
+            # older build cannot write an address with the bucket in the path. Remove it
+            # when no open PR is from before it, with the check in nix-openclaw.
+            touch $out/shared-storage
+
             runHook postInstall
           '';
 

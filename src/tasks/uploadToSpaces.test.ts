@@ -131,6 +131,8 @@ describe("uploadToSpaces logs", () => {
         await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
         host = `127.0.0.1:${(server.address() as { port: number }).port}`;
         vi.stubEnv("DO_SPACES_ENDPOINT", `http://${host}`);
+        // The stub is a local storage, whose files are addressed through this app.
+        vi.stubEnv("PUBLIC_URL", "https://tunnel.example");
         vi.stubEnv("DO_SPACES_BUCKET", BUCKET);
         vi.stubEnv("DO_SPACES_KEY", "k");
         vi.stubEnv("DO_SPACES_SECRET", "s");
@@ -158,7 +160,7 @@ describe("uploadToSpaces logs", () => {
 
         const urls = await uploadToSpaces({ files: [clip], spacesPath: "voiceprints/CITY/PERSON" }, () => {});
 
-        expect(urls).toEqual([`https://${BUCKET}.${host}/voiceprints/CITY/PERSON/clip_v1.mp3`]);
+        expect(urls).toEqual([`https://tunnel.example/dev/files/${BUCKET}/voiceprints/CITY/PERSON/clip_v1.mp3`]);
         expect(lines(log)).toContain("Uploaded file clip_v1.mp3");
         expectNoLocation(lines(log));
     });
