@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { IdCompressor, validateUrl, validateCallbackUrl, validateYoutubeUrl, formatTime, generateSubjectUUID, taskStatusIdFromUrl } from './utils.js';
+import { IdCompressor, validateUrl, validateCallbackUrl, validateYoutubeUrl, formatTime, generateSubjectUUID, isLocalStorage, taskStatusIdFromUrl } from './utils.js';
 
 describe('validateCallbackUrl', () => {
   afterEach(() => {
@@ -28,6 +28,21 @@ describe('validateCallbackUrl', () => {
     expect(validateCallbackUrl('https://opencouncil.dev/api/x')).toBe(false);
     expect(validateCallbackUrl('https://pr-912.opencouncil.dev.evil.example/api/x')).toBe(false);
     expect(validateCallbackUrl('https://notopencouncil.dev/api/x')).toBe(false);
+  });
+});
+
+describe('isLocalStorage', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it.each([
+    { endpoint: 'http://localhost:9100', local: true },
+    { endpoint: 'https://fra1.digitaloceanspaces.com', local: false },
+    { endpoint: undefined, local: false },
+  ])('is $local for the endpoint $endpoint', ({ endpoint, local }) => {
+    vi.stubEnv('DO_SPACES_ENDPOINT', endpoint);
+    expect(isLocalStorage()).toBe(local);
   });
 });
 

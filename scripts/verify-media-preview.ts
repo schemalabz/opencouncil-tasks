@@ -181,13 +181,15 @@ function fixtureUploadFormat(file: string): 'mp4' | 'mov' | 'mp3' {
     requireThat(format === 'mp4' || format === 'mov' || format === 'mp3', 'Upload fixture must be MP4, MOV or MP3');
     return format;
 }
-function verifyUploadPlan(plan: Json, format: 'mp4' | 'mov' | 'mp3') {
+function verifyUploadPlan(plan: Json, format: 'mp4' | 'mov' | 'mp3', tasksUrl: string) {
     requireThat(plan.method === 'PUT' && plan.completion === null && plan.parts?.length === 1 && plan.parts[0].partNumber === 1 && typeof plan.parts[0].uploadUrl === 'string' && typeof plan.publicUrl === 'string' && plan.headers && Object.values(plan.headers).every(h => typeof h === 'string'), 'Expected a single-part PUT upload plan');
     const contentType = { mp4: 'video/mp4', mov: 'video/quicktime', mp3: 'audio/mpeg' }[format];
     requireThat(plan.headers['Content-Type'] === contentType, 'Upload plan has the wrong media content type');
+    // A linked app preview uses the bucket of its tasks preview, so this also refuses a pair with no shared bucket.
+    const bucket = `opencouncil-tasks-${new URL(tasksUrl).hostname.split('.')[0]}`;
     for (const raw of [plan.parts[0].uploadUrl, plan.publicUrl]) {
-        const url = new URL(raw);
-        requireThat(url.protocol === 'https:' && url.hostname === 'opencouncil-previews.fra1.digitaloceanspaces.com', 'Upload must target the preview-only storage bucket');
+        // The parsed address has its `..` segments resolved, as in the request that fetch sends.
+        requireThat(new URL(raw).href.startsWith(`https://storage.opencouncil.dev/${bucket}/`), `Upload must target ${bucket}, the storage bucket of the tasks preview`);
     }
 }
 async function verifyUploadedMp3(url: string, timeout: number) {
@@ -355,7 +357,7 @@ async function main() {
                     const identifier = `media-preview-${randomUUID().slice(0, 12)}`;
                     const format = fixtureUploadFormat(v['upload-fixture']);
                     const plan = await mcp.call('create_upload_url', { cityId: meetingArgs.cityId, kind: 'recording', identifier, format, sizeBytes: fixture.bytes.length });
-                    verifyUploadPlan(plan, format);
+                    verifyUploadPlan(plan, format, tasksUrl);
                     // Never put signed URLs, storage keys, completion tokens or headers in checks/errors.
                     const response = await fetch(plan.parts[0].uploadUrl, { method: 'PUT', headers: plan.headers, body: new Uint8Array(fixture.bytes), redirect: 'error', signal: AbortSignal.timeout(timeout) });
                     await response.body?.cancel();
@@ -414,10 +416,28 @@ async function selfTest(fixtureFile?: string) {
     assert.throws(() => inspection({ supported: false, reason: 'oops' }));
     assert.equal(fixtureUploadFormat('speech.MP3'), 'mp3');
     assert.throws(() => fixtureUploadFormat('speech.exe'));
-    const upload = { method: 'PUT', completion: null, publicUrl: 'https://opencouncil-previews.fra1.digitaloceanspaces.com/test.mp3', headers: { 'Content-Type': 'audio/mpeg' }, parts: [{ partNumber: 1, uploadUrl: 'https://opencouncil-previews.fra1.digitaloceanspaces.com/test.mp3?signature=dummy' }] };
-    verifyUploadPlan(upload, 'mp3');
-    assert.throws(() => verifyUploadPlan(upload, 'mp4'));
-    assert.throws(() => verifyUploadPlan({ ...upload, publicUrl: 'https://townhalls-gr.fra1.digitaloceanspaces.com/test.mp3' }, 'mp3'));
+    const tasksUrl = 'https://pr-121.tasks.opencouncil.dev';
+    const bucketUrl = 'https://storage.opencouncil.dev/opencouncil-tasks-pr-121';
+    const upload = { method: 'PUT', completion: null, publicUrl: `${bucketUrl}/test.mp3`, headers: { 'Content-Type': 'audio/mpeg' }, parts: [{ partNumber: 1, uploadUrl: `${bucketUrl}/test.mp3?signature=dummy` }] };
+    verifyUploadPlan(upload, 'mp3', tasksUrl);
+    assert.throws(() => verifyUploadPlan(upload, 'mp4', tasksUrl), /wrong media content type/);
+    for (const refused of [
+        'https://townhalls-gr.fra1.digitaloceanspaces.com/test.mp3',
+        'https://storage.opencouncil.dev/townhalls-gr/test.mp3',
+        'https://opencouncil-previews.fra1.digitaloceanspaces.com/test.mp3',
+        'https://storage.opencouncil.dev/opencouncil-tasks-pr-12/test.mp3',
+        'https://storage.opencouncil.dev/opencouncil-tasks-pr-1210/test.mp3',
+        'https://storage.opencouncil.dev/opencouncil-pr-121/test.mp3',
+        `${bucketUrl}/../opencouncil-tasks-pr-12/test.mp3`,
+        'https://storage.opencouncil.dev.evil.test/opencouncil-tasks-pr-121/test.mp3',
+        'https://storage.opencouncil.dev@evil.test/opencouncil-tasks-pr-121/test.mp3',
+        'https://storage.opencouncil.dev:8443/opencouncil-tasks-pr-121/test.mp3',
+        'http://storage.opencouncil.dev/opencouncil-tasks-pr-121/test.mp3',
+    ]) {
+        assert.throws(() => verifyUploadPlan({ ...upload, publicUrl: refused }, 'mp3', tasksUrl), /Upload must target/, `public address ${refused}`);
+        assert.throws(() => verifyUploadPlan({ ...upload, parts: [{ partNumber: 1, uploadUrl: `${refused}?signature=dummy` }] }, 'mp3', tasksUrl), /Upload must target/, `upload address ${refused}`);
+    }
+    assert.throws(() => verifyUploadPlan(upload, 'mp3', 'https://pr-12.tasks.opencouncil.dev'), /Upload must target/);
     boundedFixture(inspection({ supported: true, source: { kind: 'spaces' } }), 60, 15.4);
     for (const duration of [0, -1, NaN, Infinity, 121]) assert.throws(() => boundedFixture(inspection({ supported: true, source: { kind: 'spaces' } }), 120, duration));
     assert.throws(() => boundedFixture(inspection({ supported: true, source: { kind: 'file' } }), 60));
@@ -454,13 +474,13 @@ async function selfTest(fixtureFile?: string) {
         try {
             for (const bytes of [fixture.bytes, Buffer.concat(Array.from({ length: 8 }, () => fixture.bytes))]) {
                 globalThis.fetch = async () => new Response(bytes, { headers: { 'content-type': 'audio/mpeg' } });
-                await verifyUploadedMp3('https://opencouncil-previews.fra1.digitaloceanspaces.com/self-test.mp3', 1000);
+                await verifyUploadedMp3(`${bucketUrl}/self-test.mp3`, 1000);
             }
             globalThis.fetch = async () => new Response('not an MP3', { headers: { 'content-type': 'audio/mpeg' } });
-            await assert.rejects(verifyUploadedMp3('https://opencouncil-previews.fra1.digitaloceanspaces.com/self-test.mp3', 1000));
+            await assert.rejects(verifyUploadedMp3(`${bucketUrl}/self-test.mp3`, 1000));
         } finally { globalThis.fetch = fetchBeforeAudioCheck; }
     }
-    console.log(JSON.stringify({ ...(fixture && { fixture: { durationSeconds: fixture.durationSeconds, sizeBytes: fixture.bytes.length } }), selfTest: 'passed', checks: ['preview-only targets', 'inspection contract', 'success requires transcript and omits status source', 'read-only meeting status omits source and retains mediaFailure', 'JSON and SSE transport', 'RPC errors', 'URL redaction', 'bounded local fixture duration fallback', 'remote byte equality and mismatch rejection'] }));
+    console.log(JSON.stringify({ ...(fixture && { fixture: { durationSeconds: fixture.durationSeconds, sizeBytes: fixture.bytes.length } }), selfTest: 'passed', checks: ['preview-only targets', 'upload only to the bucket of the tasks preview', 'inspection contract', 'success requires transcript and omits status source', 'read-only meeting status omits source and retains mediaFailure', 'JSON and SSE transport', 'RPC errors', 'URL redaction', 'bounded local fixture duration fallback', 'remote byte equality and mismatch rejection'] }));
 }
 
 main().catch(error => {

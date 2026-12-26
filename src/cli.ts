@@ -40,7 +40,7 @@ import { compareRuns } from './lib/runs/compare.js';
 import { renderComparisonHtml } from './lib/runs/html.js';
 import path from 'path';
 import { applyDiarization } from './tasks/applyDiarization.js';
-import { getExpressAppWithCallbacks, isUsingMinIO, hasRealSpacesCredentials, extractMeetingId } from './utils.js';
+import { getExpressAppWithCallbacks, isLocalStorage, extractMeetingId } from './utils.js';
 import { errorMessage } from './lib/errorMessage.js';
 import { CallbackServer } from './lib/CallbackServer.js';
 import PyannoteDiarizer from './lib/PyannoteDiarize.js';
@@ -67,8 +67,8 @@ function parseLanguageOption(value: string): CityLanguage {
     return value;
 }
 
-// Mount MinIO file-serving routes when using local storage (needed for smoke tests)
-if (isUsingMinIO()) {
+// Mount the file-serving routes when using local storage (needed for smoke tests)
+if (isLocalStorage()) {
     app.use('/dev', devRouter);
 }
 const port = process.env.CLI_PORT || 0; // 0 = OS assigns a free port
@@ -573,10 +573,10 @@ program
             }
         }
 
-        const usingRealSpaces = hasRealSpacesCredentials();
+        const usingRealSpaces = Boolean(process.env.DO_SPACES_ENDPOINT) && !isLocalStorage();
         const usingRealMux = hasMuxCredentials();
         console.log('=== Smoke Test Configuration ===');
-        console.log(`  Storage:  ${usingRealSpaces ? 'DigitalOcean Spaces' : 'MinIO (local)'}`);
+        console.log(`  Storage:  ${usingRealSpaces ? 'DigitalOcean Spaces' : 'local'}`);
         console.log(`  Mux:      ${usingRealMux ? 'Real' : 'Mock (no credentials)'}`);
         console.log('================================\n');
 

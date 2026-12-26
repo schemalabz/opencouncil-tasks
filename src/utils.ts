@@ -117,19 +117,18 @@ export const formatTime = (time: number): string => {
 };
 
 /**
- * Helper function to detect if we're using MinIO
- * @returns true if using MinIO (development), false if using DO Spaces (production)
+ * Whether the storage is a server of local development. Only such a server has a
+ * plain http address, and no service outside this computer can read from it.
  */
-export const isUsingMinIO = (): boolean => {
-    const endpoint = process.env.DO_SPACES_ENDPOINT;
-    return endpoint?.includes('minio') || endpoint?.includes('localhost') || false;
-};
+export const isLocalStorage = (): boolean =>
+    process.env.DO_SPACES_ENDPOINT?.startsWith('http://') ?? false;
 
-export const hasRealSpacesCredentials = (): boolean => {
-    const endpoint = process.env.DO_SPACES_ENDPOINT;
-    if (!endpoint) return false;
-    return !endpoint.includes('minio') && !endpoint.includes('localhost');
-};
+/**
+ * Whether a file address has the bucket in the path and not in the host: a local
+ * storage, and the shared storage of the PR previews (DO_SPACES_PATH_STYLE).
+ */
+export const isPathStyleStorage = (): boolean =>
+    isLocalStorage() || process.env.DO_SPACES_PATH_STYLE === 'true';
 
 /**
  * Utility class for compressing long IDs into shorter ones and vice versa.

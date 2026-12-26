@@ -56,17 +56,17 @@ router.post('/test-upload', async (req: express.Request, res: express.Response) 
     }
 });
 
-// MinIO file serving for development
+// Serves the files of a local storage
 // This route handles: /dev/files/opencouncil-dev/audio/file.mp3
-// Files are served from MinIO storage through our Express app
+// Services outside this computer cannot reach that storage, so they read through our Express app
 router.get('/files/:bucket/*', async (req: express.Request, res: express.Response) => {
     try {
         const { bucket } = req.params;
         const filePath = req.params[0]; // This captures everything after /files/bucket/
         
-        console.log(`📁 Serving file from MinIO: bucket=${bucket}, path=${filePath}`);
+        console.log(`📁 Serving file from local storage: bucket=${bucket}, path=${filePath}`);
         
-        // Create S3 client for MinIO
+        // Create S3 client for the local storage
         const s3Client = new S3({
             endpoint: process.env.DO_SPACES_ENDPOINT,
             accessKeyId: process.env.DO_SPACES_KEY,
@@ -75,7 +75,7 @@ router.get('/files/:bucket/*', async (req: express.Request, res: express.Respons
             signatureVersion: 'v4'
         });
         
-        // Get file from MinIO
+        // Get file from the local storage
         const result = await s3Client.getObject({
             Bucket: bucket,
             Key: filePath
@@ -102,7 +102,7 @@ router.get('/files/:bucket/*', async (req: express.Request, res: express.Respons
         }
         
     } catch (error) {
-        console.error('❌ Error serving file from MinIO:', error);
+        console.error('❌ Error serving file from local storage:', error);
         res.status(500).send('Error serving file');
     }
 });
