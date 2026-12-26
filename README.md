@@ -70,19 +70,17 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up app
 
 What this gives you:
 - Hot reload (bind-mounted `./src` via `Dockerfile.dev`)
-- Local S3 via MinIO: console `http://localhost:9001`, API `http://localhost:9000`
+- Local S3 server (SeaweedFS), with its API on `http://localhost:9000`
 - Dev routes:
   - POST `/dev/test-upload` → tests the real upload pipeline
-  - GET `/dev/files/:bucket/*` → serves files from MinIO (public URLs point here in dev)
-- Mock Mux playback IDs when MinIO is detected
+  - GET `/dev/files/:bucket/*` → serves files from the local storage (public URLs point here in dev)
 
 Notes:
 - Ensure `.env` has `PORT` and `DO_SPACES_BUCKET`; optionally set `NO_AUTH=true` for local testing.
-- Create the MinIO bucket (from `DO_SPACES_BUCKET`, e.g. `opencouncil-dev`) in the MinIO console if missing.
-- When `DO_SPACES_ENDPOINT` includes `minio` or `localhost`, uploads go to MinIO and Mux playback IDs are mocked.
+- A plain `http://` address in `DO_SPACES_ENDPOINT` means a local storage: its files are addressed through `/dev/files`.
 - Shared network with main app: if you run the main `opencouncil` app via `./run.sh`, it creates `opencouncil-net`. Otherwise, create it once: `docker network create opencouncil-net || true`. The `docker-compose.dev.yml` connects to this network.
 
-#### Production-like run (no hot reload, no MinIO)
+#### Production-like run (no hot reload, no local storage)
 
 ```bash
 docker compose up app

@@ -4,9 +4,12 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-24.11";
     nixpkgs-unstable.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
+    # Only for SeaweedFS: the version that the PR previews run
+    # (flake.nix of github:schemalabz/pr-previews). Move both together.
+    nixpkgs-storage.url = "github:NixOS/nixpkgs/1e69be93f90631933f1b6cb823bc985c152d2575";
   };
 
-  outputs = { self, nixpkgs, nixpkgs-unstable }:
+  outputs = { self, nixpkgs, nixpkgs-unstable, nixpkgs-storage }:
     let
       systems = [
         "x86_64-linux"
@@ -23,7 +26,7 @@
           ];
         }));
     in {
-      devShells = forAllSystems (_system: pkgs: pkgs-unstable: {
+      devShells = forAllSystems (system: pkgs: pkgs-unstable: {
         default = pkgs.mkShell {
           buildInputs = [
             pkgs.nodejs
@@ -31,8 +34,8 @@
             # Deno from unstable: yt-dlp's EJS runtime needs Deno >= 2.3.0;
             # nixpkgs-24.11 ships 2.1.4, which yt-dlp rejects as unsupported.
             pkgs-unstable.deno
-            pkgs.minio
-            pkgs.minio-client
+            # Local storage (scripts/local-storage.sh)
+            nixpkgs-storage.legacyPackages.${system}.seaweedfs
             pkgs.cachix
             pkgs-unstable.ngrok
           ];

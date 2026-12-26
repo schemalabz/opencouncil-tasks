@@ -12,56 +12,55 @@ services:
       - ./logs:/app/logs
     environment:
       - NODE_ENV=development
-      - DO_SPACES_ENDPOINT=http://minio:9000
-      - DO_SPACES_KEY=minioadmin
-      - DO_SPACES_SECRET=minioadmin
+      - DO_SPACES_ENDPOINT=http://storage:9000
+      - DO_SPACES_KEY=opencouncil-dev
+      - DO_SPACES_SECRET=opencouncil-dev
       - DO_SPACES_BUCKET=opencouncil-dev
     extra_hosts:
       - "host.docker.internal:host-gateway"
     networks:
       - opencouncil-net
     depends_on:
-      minio:
+      storage:
         condition: service_healthy
-      minio-init:
+      storage-init:
         condition: service_completed_successfully
-  
-  minio:
-    image: minio/minio:latest
+
+  # The version that scripts/local-storage.sh runs (flake.lock, nixpkgs-unstable)
+  storage:
+    image: chrislusf/seaweedfs:4.55
+    command: server -dir=/data -ip=storage -ip.bind=0.0.0.0 -s3 -s3.port=9000 -volume.preStopSeconds=1
+    environment:
+      AWS_ACCESS_KEY_ID: opencouncil-dev
+      AWS_SECRET_ACCESS_KEY: opencouncil-dev
     ports:
       - "9000:9000"      # API endpoint for external tools
-      - "9001:9001"      # Web console for debugging
-    environment:
-      MINIO_ROOT_USER: minioadmin
-      MINIO_ROOT_PASSWORD: minioadmin
-    command: server /data --console-address ":9001"
     volumes:
-      - minio_data:/data
+      - storage_data:/data
     networks:
       - opencouncil-net
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
-      interval: 30s
+      test: ["CMD-SHELL", "echo s3.bucket.list | weed shell -master=storage:9333 -filer=storage:8888"]
+      interval: 5s
       timeout: 20s
-      retries: 3
+      retries: 12
 
-  minio-init:
-    image: minio/mc:latest
+  storage-init:
+    image: chrislusf/seaweedfs:4.55
     depends_on:
-      minio:
+      storage:
         condition: service_healthy
     networks:
       - opencouncil-net
     entrypoint: >
       /bin/sh -c "
-      mc alias set minio http://minio:9000 minioadmin minioadmin;
-      mc mb --ignore-existing minio/opencouncil-dev;
+      echo 's3.bucket.create -name opencouncil-dev' | weed shell -master=storage:9333 -filer=storage:8888;
       echo 'Bucket opencouncil-dev created or already exists';
       exit 0;
       "
 
 volumes:
-  minio_data:
+  storage_data:
 
 networks:
   opencouncil-net:

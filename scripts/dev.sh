@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 #
-# Local development script — starts MinIO + the app with hot reload.
+# Local development script — starts a storage server + the app with hot reload.
 #
 # Usage:
-#   npm run dev                    # starts MinIO + nodemon
-#   npm run dev -- --real-spaces   # skip MinIO, use DO Spaces from .env
+#   npm run dev                    # starts the storage server + nodemon
+#   npm run dev -- --real-spaces   # no local storage, use DO Spaces from .env
 #
 # Prerequisites:
-#   - nix develop shell (provides minio, mc, node, npm)
+#   - nix develop shell (provides weed, node, npm)
 #   - .env configured with API keys
 #
 set -euo pipefail
@@ -24,11 +24,9 @@ if [[ -f "$PROJECT_DIR/.env" ]]; then
     done < "$PROJECT_DIR/.env"
 fi
 
-# Ports
-MINIO_PORT="${MINIO_PORT:-9100}"
-MINIO_CONSOLE_PORT="${MINIO_CONSOLE_PORT:-9101}"
-MINIO_BUCKET="opencouncil-dev"
-MINIO_DATA_DIR="${PROJECT_DIR}/.minio-data"
+source "$SCRIPT_DIR/local-storage.sh"
+
+STORAGE_BUCKET="opencouncil-dev"
 APP_PORT="${PORT:-3005}"
 
 # Parse flags
@@ -41,82 +39,39 @@ done
 
 cleanup() {
     echo ""
-    if [[ -n "${MINIO_PID:-}" ]]; then
-        echo "Stopping MinIO (pid $MINIO_PID)..."
-        kill "$MINIO_PID" 2>/dev/null || true
-        wait "$MINIO_PID" 2>/dev/null || true
-    fi
+    storage_stop
 }
 trap cleanup EXIT
 
 start_app() {
     cd "$PROJECT_DIR"
     mkdir -p logs
-    exec npx nodemon --watch .env --watch src --exec "tsx" src/server.ts
+    # No exec: the trap must stop the storage server.
+    npx nodemon --watch .env --watch src --exec "tsx" src/server.ts
 }
 
 if [[ "$USE_REAL_SPACES" == "true" ]]; then
-    echo "Using real DigitalOcean Spaces (skipping MinIO)"
+    echo "Using real DigitalOcean Spaces (no local storage)"
     start_app
+    exit
 fi
 
-# ── Check prerequisites ─────────────────────────────────────────────────────
+# ── Start the storage server ─────────────────────────────────────────────────
 
-for cmd in minio mc; do
-    if ! command -v "$cmd" &>/dev/null; then
-        echo "Error: $cmd is not installed. Run 'nix develop' first."
-        exit 1
-    fi
-done
+storage_start "$PROJECT_DIR/.local-storage/dev" "${STORAGE_PORT:-9100}" opencouncil-dev opencouncil-dev
+storage_bucket "$STORAGE_BUCKET"
 
-# ── Start MinIO ──────────────────────────────────────────────────────────────
-
-mkdir -p "$MINIO_DATA_DIR"
-
-echo "Starting MinIO on port $MINIO_PORT (console: $MINIO_CONSOLE_PORT)..."
-MINIO_ROOT_USER=minioadmin MINIO_ROOT_PASSWORD=minioadmin \
-    minio server "$MINIO_DATA_DIR" \
-    --address ":$MINIO_PORT" \
-    --console-address ":$MINIO_CONSOLE_PORT" \
-    --quiet 2>/dev/null &
-MINIO_PID=$!
-
-# Wait for MinIO to be ready
-for i in $(seq 1 20); do
-    if curl -sf "http://localhost:$MINIO_PORT/minio/health/live" >/dev/null 2>&1; then
-        break
-    fi
-    if ! kill -0 "$MINIO_PID" 2>/dev/null; then
-        echo "Error: MinIO exited unexpectedly."
-        exit 1
-    fi
-    sleep 0.5
-done
-
-if ! curl -sf "http://localhost:$MINIO_PORT/minio/health/live" >/dev/null 2>&1; then
-    echo "Error: MinIO did not become healthy after 10s."
-    exit 1
-fi
-
-echo "MinIO is ready."
-
-# Create bucket if it doesn't exist
-mc alias set dev-minio "http://localhost:$MINIO_PORT" minioadmin minioadmin --quiet 2>/dev/null
-mc mb --ignore-existing "dev-minio/$MINIO_BUCKET" --quiet 2>/dev/null
-echo "Bucket '$MINIO_BUCKET' ready."
-
-# ── Start app with MinIO env overrides ───────────────────────────────────────
+# ── Start app with storage env overrides ─────────────────────────────────────
 
 echo ""
 echo "Starting dev server (http://localhost:$APP_PORT)..."
-echo "MinIO console: http://localhost:$MINIO_CONSOLE_PORT (minioadmin/minioadmin)"
 echo ""
 
 cd "$PROJECT_DIR"
 NODE_ENV=development \
-DO_SPACES_ENDPOINT="http://localhost:$MINIO_PORT" \
-DO_SPACES_KEY="minioadmin" \
-DO_SPACES_SECRET="minioadmin" \
-DO_SPACES_BUCKET="$MINIO_BUCKET" \
+DO_SPACES_ENDPOINT="$STORAGE_ENDPOINT" \
+DO_SPACES_KEY=opencouncil-dev \
+DO_SPACES_SECRET=opencouncil-dev \
+DO_SPACES_BUCKET="$STORAGE_BUCKET" \
 PORT="$APP_PORT" \
     start_app
