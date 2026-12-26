@@ -19,17 +19,14 @@ sonar.log
 .env
 squid.conf
 
-# Local MinIO data (smoke tests)
-.minio-data/
+# Files of the local storage server (scripts/local-storage.sh)
+.local-storage/
 
 # Debug output (CLI intermediates)
 .debug/
 
 # Local work directory of the 2026-09-13 body survey: large, not versioned
 .extraction-survey/
-
-# Local MinIO data (eval archive)
-.minio-eval/
 
 # Task requests built from public meeting data (scripts/build-task-request.ts)
 .eval-requests/
