@@ -117,7 +117,7 @@ Then check it:
 npx tsx src/cli.ts eval archive selftest
 ```
 
-Every line should read ✓, including `s3://opencouncil-tasks-archive refuses writes`. A ✗ prints its fix. `scripts/archive-minio.sh shared` rehearses the same setup offline on a local MinIO (`eval "$(scripts/archive-minio.sh env-shared)"`).
+Every line should read ✓, including `s3://opencouncil-tasks-archive refuses writes`. A ✗ prints its fix. `scripts/archive-storage.sh shared` rehearses the same setup offline on a local storage server (`eval "$(scripts/archive-storage.sh env-shared)"`).
 
 ### Without access
 
@@ -300,7 +300,7 @@ npx tsx src/cli.ts runs call <traceId> '#1' -p request -x       # one call, prom
 
 | Variable | Purpose |
 | --- | --- |
-| `ARCHIVE_URL` | Where this process writes: `s3://bucket` or `file:///path`. Unset, a server archives nothing and stores no responses (it must not fill its own disk); `eval` commands then default to `archive/` under the data dir. `ARCHIVE_S3_ENDPOINT` / `ARCHIVE_S3_KEY` / `ARCHIVE_S3_SECRET` for S3-compatible storage. A server without `ARCHIVE_READ_URLS` falls back to its `DO_SPACES_*` media key; an engineer never uses that key for the archive (it can write production's bucket): get an archive key instead ([Getting access](#getting-access)). `scripts/archive-minio.sh start` runs a local MinIO. |
+| `ARCHIVE_URL` | Where this process writes: `s3://bucket` or `file:///path`. Unset, a server archives nothing and stores no responses (it must not fill its own disk); `eval` commands then default to `archive/` under the data dir. `ARCHIVE_S3_ENDPOINT` / `ARCHIVE_S3_KEY` / `ARCHIVE_S3_SECRET` for S3-compatible storage. A server without `ARCHIVE_READ_URLS` falls back to its `DO_SPACES_*` media key; an engineer never uses that key for the archive (it can write production's bucket): get an archive key instead ([Getting access](#getting-access)). `scripts/archive-storage.sh start` runs a local storage server. |
 | `ARCHIVE_READ_URLS` | Comma list of archives read beneath `ARCHIVE_URL` and never written (see [Setting up](#setting-up)). Needs `ARCHIVE_S3_KEY`. Empty means none: work offline. |
 | `ARCHIVE_PUBLISH_URL` | Where `eval publish` and `eval cases from-run` share runs: the team bucket. |
 | `TELEMETRY_SINKS` | Comma list of `archive`, `langfuse`, `posthog` (default: all three; each is a no-op without its credentials). Engineers use `archive`: Langfuse and PostHog hold production's traces and alerts. |

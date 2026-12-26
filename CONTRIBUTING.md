@@ -21,6 +21,12 @@ npm install
 npm run dev
 ```
 
+**Storage ports:** `npm run dev` and `scripts/smoke.sh` each start a local storage server. It uses eight ports: the first port to the first port + 3, and the first port + 10 to the first port + 13. The first port is 9100 for `npm run dev` and 9150 for `scripts/smoke.sh`. Both stop with an error when one of these ports is in use, for example by a second checkout. Set `STORAGE_PORT` to choose a different first port:
+
+```bash
+STORAGE_PORT=9300 npm run dev
+```
+
 ## Project Structure
 
 ```
@@ -81,10 +87,10 @@ Test contracts, not wiring. Pure functions that parse, format, transform, or com
 
 ### Smoke Test (End-to-End)
 
-The smoke test runs the full pipeline against a real YouTube video, exercising downloads, external AI services (ElevenLabs Scribe, Pyannote), storage (MinIO), and the callback server.
+The smoke test runs the full pipeline against a real YouTube video, exercising downloads, external AI services (ElevenLabs Scribe, Pyannote), storage (a local SeaweedFS server), and the callback server.
 
 ```bash
-# Fully automated — starts MinIO + ngrok, runs pipeline, validates result, cleans up
+# Fully automated — starts the storage server + ngrok, runs pipeline, validates result, cleans up
 ./scripts/smoke.sh
 
 # Custom video
@@ -95,11 +101,11 @@ The smoke test runs the full pipeline against a real YouTube video, exercising d
 ```
 
 **Prerequisites:**
-- Nix dev shell (`nix develop`) — provides MinIO, ngrok, node, npm
+- Nix dev shell (`nix develop`) — provides weed (SeaweedFS), ngrok, node, npm
 - ngrok authenticated (`ngrok config add-authtoken <token>`)
 - `.env` with API keys for ElevenLabs, Pyannote
 
-The script handles everything else: starts MinIO with a fresh data directory, opens an ngrok tunnel, configures env vars, runs the pipeline, validates the result shape, and tears down services on exit.
+The script handles everything else: starts the storage server with a fresh data directory, opens an ngrok tunnel, configures env vars, runs the pipeline, validates the result shape, and tears down services on exit.
 
 Run this after significant pipeline changes or when onboarding to verify the full stack works.
 
@@ -112,10 +118,11 @@ Run this after significant pipeline changes or when onboarding to verify the ful
 - **`src/tasks/generateHighlight.test.ts`** — `mergeConsecutiveSegments`, `bridgeUtteranceGaps`
 - **`src/tasks/utils/mediaOperations.test.ts`** — `normalizeUtteranceTimestamps`, `getPresetConfig`, `generateSocialFilter`, `generateBlurredMarginFilter`, `generateSolidMarginFilter`, `downloadFile`
 - **`src/tasks/pipeline.test.ts`** — pipeline orchestration via `createPipeline(deps)` with stubbed tasks (happy path, Spaces skip and in-place overwrite, progress stages, error propagation, data flow)
+- **`scripts/local-storage.test.ts`** — start and stop of the local storage server, by `local-storage.sh` and `archive-storage.sh`, and the end of `dev.sh` and `smoke.sh` on a signal, with stubs in place of SeaweedFS, ngrok and the program
 
 **Smoke test** (slow, requires network + API keys, run manually):
 
-- **`scripts/smoke.sh`** — full pipeline end-to-end: YouTube download → ffmpeg → MinIO upload → Pyannote diarization → Scribe transcription → result validation
+- **`scripts/smoke.sh`** — full pipeline end-to-end: YouTube download → ffmpeg → storage upload → Pyannote diarization → Scribe transcription → result validation
 
 ### What We Explicitly Skip (in Unit Tests)
 

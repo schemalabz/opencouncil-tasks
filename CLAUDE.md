@@ -21,7 +21,7 @@ If you open an interactive shell session first (`nix develop`), subsequent comma
 ## Quick reference
 
 ```bash
-nix develop                           # enter dev shell (node, npm, minio, ngrok)
+nix develop                           # enter dev shell (node, npm, weed, ngrok)
 npm install                           # install dependencies
 npm run typecheck                     # tsc --noEmit (catches errors vitest misses)
 npm test                              # unit tests (vitest)
@@ -65,7 +65,7 @@ Reassess detector design and PR scope when repeated bot comments expose the same
 - **`src/tasks/*.ts`** — Each file exports a `Task<Args, Ret>` function (the unit of work)
 - **`src/tasks/pipeline.ts`** — Orchestrates tasks via `createPipeline(deps)` factory (dependency injection)
 - **`src/tasks/utils/`** — Pure helper functions (parsing, formatting, filters)
-- **`src/lib/`** — Service clients (ElevenLabs Scribe, Pyannote, Mux, S3/MinIO, callback server)
+- **`src/lib/`** — Service clients (ElevenLabs Scribe, Pyannote, Mux, S3, callback server)
 - **`src/types.ts`** — Shared type definitions
 - **`src/server.ts`** — Express API server
 - **`src/cli.ts`** — CLI interface (pipeline, individual tasks, smoke test)
@@ -85,7 +85,7 @@ Tasks in `src/tasks/registry.ts` (`TASKS`, which `src/server.ts` and the eval ta
 - **Pyannote** — speaker diarization (async, posts result to callback URL)
 - **ElevenLabs Scribe** — speech-to-text transcription (synchronous API, ~12s per audio-minute)
 - **Mux** — video hosting and playback
-- **S3-compatible storage** — DigitalOcean Spaces (production) or MinIO (development)
+- **S3-compatible storage** — DigitalOcean Spaces (production) or SeaweedFS (development, PR previews)
 
 The callback server (`src/lib/CallbackServer.ts`) receives async results from Pyannote. It requires `PUBLIC_URL` to be set to a publicly reachable address (e.g. via ngrok for local dev).
 
