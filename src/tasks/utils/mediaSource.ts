@@ -196,7 +196,7 @@ export function classifyMediaError(err: unknown): { reason: MediaUnsupportedReas
     if (err instanceof MediaHttpError && (err.status === 404 || err.status === 410)) {
         return { reason: 'not_found', permanent: true };
     }
-    const message = err instanceof Error ? errorMessage(err) : ((err as Error)?.message ?? String(err));
+    const message = (err as Error)?.message ?? '';
     const match = PERMANENT_ERRORS.find((c) => c.pattern.test(message));
     return match
         ? { reason: match.reason, permanent: true, hint: match.hint }
