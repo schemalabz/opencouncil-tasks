@@ -304,6 +304,7 @@ describe('downloadUntilComplete', () => {
   const CONFIG: CompleteDownloadConfig = {
     maxWaitMs: 90 * 60_000,
     pollIntervalMs: 3 * 60_000,
+    botCheckBackoffMs: 10 * 60_000,
     completenessRatio: 0.98,
     minShortfallSeconds: 120,
   };
@@ -410,6 +411,86 @@ describe('downloadUntilComplete', () => {
     expect(download).toHaveBeenCalledTimes(2);
     expect(deps.dropCachedMedia).toHaveBeenCalledTimes(1);
     expect(deps.sleep).toHaveBeenCalledTimes(1);
+  });
+
+  // When each download started, from the order of the mock calls and the slept time before them.
+  function attemptMinutes(deps: CompleteDownloadDeps): number[] {
+    const sleep = vi.mocked(deps.sleep).mock;
+    return vi.mocked(deps.download).mock.invocationCallOrder.map((order) =>
+      sleep.calls.reduce((sum, [ms], i) => sleep.invocationCallOrder[i] < order ? sum + ms / 60_000 : sum, 0));
+  }
+
+  const BOT_CHECK = 'ERROR: [youtube] x: Sign in to confirm you\u2019re not a bot. Use --cookies';
+
+  it('backs off with a growing wait on bot checks, and names them when it gives up', async () => {
+    const download = vi.fn().mockRejectedValue(new Error(BOT_CHECK));
+    const deps = makeDeps({ download, getInfo: vi.fn().mockRejectedValue(new Error(BOT_CHECK)) });
+
+    const err = await downloadUntilComplete('https://youtu.be/dQw4w9WgXcQ', deps, CONFIG, () => {})
+      .catch((e) => e as Error) as Error;
+
+    expect(attemptMinutes(deps)).toEqual([0, 10, 30, 70]);
+    expect(download).toHaveBeenCalledTimes(4);
+    expect(err.message).toContain('bot check refused requests from our address');
+    expect(err.message).not.toContain("hadn't finished processing");
+  });
+
+  it('backs off when only the lookup meets the bot check and the download comes back partial', async () => {
+    const getInfo = vi.fn()
+      .mockResolvedValueOnce({ liveStatus: 'post_live', durationSec: 7200 })
+      .mockRejectedValue(new Error(BOT_CHECK));
+    const probeDurationSeconds = vi.fn()
+      .mockResolvedValueOnce(600)
+      .mockResolvedValueOnce(650)
+      .mockResolvedValueOnce(700)
+      .mockResolvedValueOnce(7200);
+    const deps = makeDeps({ getInfo, probeDurationSeconds });
+
+    const result = await downloadUntilComplete('https://youtu.be/dQw4w9WgXcQ', deps, CONFIG, () => {});
+
+    expect(result).toEqual(RAW); // a complete download is accepted, bot check or not
+    expect(attemptMinutes(deps)).toEqual([0, 3, 13, 33]);
+  });
+
+  it('ends a long bot check wait soon after the task is cancelled', async () => {
+    const download = vi.fn().mockRejectedValue(new Error(BOT_CHECK));
+    const deps = makeDeps({ download });
+    const cancelled = new Error('cancelled');
+    const onProgress = vi.fn(() => { if (deps.now() >= 5 * 60_000) throw cancelled; });
+
+    await expect(downloadUntilComplete('https://youtu.be/dQw4w9WgXcQ', deps, CONFIG, onProgress)).rejects.toBe(cancelled);
+
+    expect(deps.now()).toBe(6 * 60_000); // the next slice after 5 min, not the full 10
+    expect(download).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns to the normal interval when the failure after a bot check is another one', async () => {
+    const download = vi.fn()
+      .mockRejectedValueOnce(new Error(BOT_CHECK))
+      .mockRejectedValueOnce(new Error('yt-dlp: HTTP Error 403'))
+      .mockRejectedValueOnce(new Error(BOT_CHECK))
+      .mockResolvedValueOnce(RAW);
+    const deps = makeDeps({ download });
+
+    await downloadUntilComplete('https://youtu.be/dQw4w9WgXcQ', deps, CONFIG, () => {});
+
+    expect(attemptMinutes(deps)).toEqual([0, 10, 13, 23]);
+  });
+
+  it('stops sampling the live status during a download once a sample meets the bot check', async () => {
+    vi.useFakeTimers();
+    try {
+      const getInfo = vi.fn()
+        .mockResolvedValueOnce({ liveStatus: 'post_live', durationSec: 7200 })
+        .mockRejectedValue(new Error(BOT_CHECK));
+      const download = vi.fn(() => new Promise<RawVideo>((resolve) => setTimeout(() => resolve(RAW), 30 * 60_000)));
+      const done = downloadUntilComplete('https://youtu.be/dQw4w9WgXcQ', makeDeps({ getInfo, download }), CONFIG, () => {});
+      await vi.advanceTimersByTimeAsync(30 * 60_000);
+      await done;
+      expect(getInfo).toHaveBeenCalledTimes(2); // the attempt's own lookup and one sample
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('gives up with an informative error after the max wait', async () => {
