@@ -17,7 +17,7 @@ import { getMediaDurationSeconds, probeVideoTiming } from "./utils/mediaOperatio
 import { isSpacesUrl } from "./utils/spacesUrl.js";
 import {
     MEDIA_INFO_TEMPLATE, parseMediaInfo, isDirectFile, toSourceInfo, cacheKeyFor,
-    classifyMediaError, isPermanentMediaError, mediaErrorMessage, MediaDownloadError, MediaHttpError, type MediaInfo, loggableUrl, ytDlpFailure,
+    classifyMediaError, isBotCheckError, isPermanentMediaError, mediaErrorMessage, MediaDownloadError, MediaHttpError, type MediaInfo, loggableUrl, ytDlpFailure,
 } from "./utils/mediaSource.js";
 import { fetchMedia, mediaProxy } from "./utils/mediaFetch.js";
 import type { InspectMediaResponse, MediaSourceInfo } from "../types.js";
@@ -145,6 +145,8 @@ export interface CompleteDownloadDeps {
 export interface CompleteDownloadConfig {
     maxWaitMs: number;
     pollIntervalMs: number;
+    /** Wait after a first bot check; doubles with each further one in a row. */
+    botCheckBackoffMs: number;
     completenessRatio: number;
     minShortfallSeconds: number;
 }
@@ -165,6 +167,7 @@ function isComplete(actualSeconds: number, expectedSeconds: number | undefined, 
  * livestream ends its VOD is still processing, so a download can be truncated (or fail
  * outright); we compare the downloaded duration against the video's own reported duration
  * and retry — dropping the partial each time — until it's complete or we hit maxWait.
+ * A bot check is retried too, but with a growing wait: see isBotCheckError.
  */
 export async function downloadUntilComplete(
     url: string,
@@ -178,6 +181,7 @@ export async function downloadUntilComplete(
     const elapsedMin = () => ((deps.now() - start) / 60_000).toFixed(1);
     let attempt = 0;
     let lastReason = "";
+    let botChecksInARow = 0;
     let lastLiveStatus: string | undefined;
     let lastKnownDurationSec: number | undefined;
 
@@ -203,12 +207,15 @@ export async function downloadUntilComplete(
 
     while (true) {
         attempt++;
+        // Any request of the attempt can meet the bot check: the lookup, a sample or the download.
+        let botChecked = false;
         // Fetched fresh each attempt: M over-reports while the VOD is still processing and
         // shrinks toward the true length.
         const info = await Promise.resolve(deps.getInfo(url)).catch((err): VideoInfo => {
             // The lookup is where an unsupported page, an embed-only or DRM video shows up;
             // the download would only fail the same way, after the whole wait.
             if (isPermanentMediaError(err)) throw err;
+            botChecked ||= isBotCheckError(err);
             console.warn(`[download-complete] ${shownUrl}: could not fetch video info (${(err as Error).message})` +
                 (lastKnownDurationSec === undefined ? ' — completeness check skipped this attempt' : ` — using last known duration ${Math.round(lastKnownDurationSec)}s`));
             return {};
@@ -238,6 +245,12 @@ export async function downloadUntilComplete(
                     }
                 } catch (err) {
                     console.warn(`[download-complete] ${shownUrl}: live_status check failed at ${elapsedMin()}min (${(err as Error).message}) — ${formatBytes(bytes)} downloaded`);
+                    // The samples feed the log and a fresher M: not worth more requests from a
+                    // flagged address. A stale M can only cost an extra retry.
+                    if (isBotCheckError(err)) {
+                        botChecked = true;
+                        clearInterval(sampler);
+                    }
                 }
             })().finally(() => { sampleInFlight = false; });
         }, config.pollIntervalMs);
@@ -265,7 +278,9 @@ export async function downloadUntilComplete(
             // Spaces/file failures and permanently-gone videos would just burn the full wait,
             // so those fail fast with the original error.
             if (!deps.isRetryable(err)) throw err;
-            lastReason = `download failed (VOD may still be processing): ${(err as Error).message}`;
+            const refused = isBotCheckError(err);
+            botChecked ||= refused;
+            lastReason = `download failed (${refused ? 'the source refuses our address' : 'VOD may still be processing'}): ${(err as Error).message}`;
         } finally {
             clearInterval(sampler);
         }
@@ -274,17 +289,29 @@ export async function downloadUntilComplete(
         // Drop any partial so the next attempt re-downloads instead of reusing it.
         await deps.dropCachedMedia(url);
 
-        if (deps.now() + config.pollIntervalMs >= deadline) break;
+        botChecksInARow = botChecked ? botChecksInARow + 1 : 0;
+        const waitMs = botChecked
+            ? Math.max(config.pollIntervalMs, config.botCheckBackoffMs * 2 ** (botChecksInARow - 1))
+            : config.pollIntervalMs;
+        if (deps.now() + waitMs >= deadline) break;
         // Progress reflects how far into the wait we are (surfaces in the TaskStatus stage/percent).
-        const waitProgress = Math.min(99, Math.round(((deps.now() - start) / config.maxWaitMs) * 100));
-        onProgress("waiting-for-vod", waitProgress);
-        await deps.sleep(config.pollIntervalMs);
+        const reportWait = () =>
+            onProgress("waiting-for-vod", Math.min(99, Math.round(((deps.now() - start) / config.maxWaitMs) * 100)));
+        reportWait();
+        // onProgress throws when the task is cancelled. Slept in slices, a long backoff does not
+        // keep a cancelled task's worker slot and media cache lock.
+        for (let left = waitMs; left > 0; left -= config.pollIntervalMs) {
+            await deps.sleep(Math.min(left, config.pollIntervalMs));
+            reportWait();
+        }
     }
 
     throw new Error(
         `Livestream VOD not downloadable within ${Math.round(config.maxWaitMs / 60_000)}min ` +
         `(${attempt} attempts over ${elapsedMin()}min) — ${lastReason}. ` +
-        `The recording likely hadn't finished processing at the source.`,
+        (botChecksInARow > 0
+            ? `The source's bot check refused requests from our address.`
+            : `The recording likely hadn't finished processing at the source.`),
     );
 }
 
@@ -460,6 +487,9 @@ function completeDownloadConfig(): CompleteDownloadConfig {
         // long/high-res streams can take longer; cap the wait and tune via env as needed.
         maxWaitMs: envNumber('LIVESTREAM_DOWNLOAD_MAX_WAIT_MS', 90 * 60_000),
         pollIntervalMs: envNumber('LIVESTREAM_DOWNLOAD_POLL_MS', 3 * 60_000),
+        // 10, 20, 40 min: four attempts in the default window instead of about 28, still
+        // spread over more than an hour, since a bot check can pass within that time.
+        botCheckBackoffMs: envNumber('DOWNLOAD_BOT_CHECK_BACKOFF_MS', 10 * 60_000),
         completenessRatio: envNumber('LIVESTREAM_DOWNLOAD_COMPLETENESS_RATIO', 0.98),
         minShortfallSeconds: envNumber('LIVESTREAM_DOWNLOAD_MIN_SHORTFALL_SEC', 120),
     };

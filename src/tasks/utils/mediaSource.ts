@@ -202,6 +202,13 @@ export function classifyMediaError(err: unknown): { reason: MediaUnsupportedReas
         : { reason: 'error', permanent: false };
 }
 
+/**
+ * YouTube's bot check. It judges the address the request came from, not the video, so every
+ * further request from that address (the media proxy, shared by all tasks) can prolong it.
+ */
+export const isBotCheckError = (err: unknown): boolean =>
+    /sign in to confirm you['\u2019]?(?:re| are) not a bot/i.test((err as Error)?.message ?? '');
+
 export const isPermanentMediaError = (err: unknown): boolean => classifyMediaError(err).permanent;
 
 const errorLines = (text: string): string[] =>

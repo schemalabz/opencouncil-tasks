@@ -214,6 +214,7 @@ See [PGSync Setup Guide](docs/pgsync-setup.md) for detailed configuration.
 - `YTDLP_PROXY` - Residential proxy for yt-dlp lookups and downloads ([pi-proxy](https://github.com/schemalabz/pi-proxy))
 - `LIVESTREAM_DOWNLOAD_MAX_WAIT_MS` (default: 5400000 = 90min) - How long a download task retries while a just-ended livestream VOD is still processing
 - `LIVESTREAM_DOWNLOAD_POLL_MS` (default: 180000 = 3min) - Interval between download retries and live_status samples
+- `DOWNLOAD_BOT_CHECK_BACKOFF_MS` (default: 600000 = 10min) - Wait before the retry after YouTube's bot check; doubles with each further one in a row
 - `LIVESTREAM_DOWNLOAD_COMPLETENESS_RATIO` (default: 0.98) - Downloaded/reported duration ratio above which a recording counts as complete
 - `LIVESTREAM_DOWNLOAD_MIN_SHORTFALL_SEC` (default: 120) - Absolute shortfall tolerance; downloads at most this many seconds short are accepted
 - `LOG_DIR` - Directory for log files
