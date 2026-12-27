@@ -1,3 +1,4 @@
+import { errorMessage } from '../../lib/errorMessage.js';
 import { createHash } from 'crypto';
 import type { MediaSourceInfo, MediaUnsupportedReason, MediaFailure } from '../../types.js';
 
@@ -195,7 +196,7 @@ export function classifyMediaError(err: unknown): { reason: MediaUnsupportedReas
     if (err instanceof MediaHttpError && (err.status === 404 || err.status === 410)) {
         return { reason: 'not_found', permanent: true };
     }
-    const message = (err as Error)?.message ?? '';
+    const message = err instanceof Error ? errorMessage(err) : ((err as Error)?.message ?? String(err));
     const match = PERMANENT_ERRORS.find((c) => c.pattern.test(message));
     return match
         ? { reason: match.reason, permanent: true, hint: match.hint }
@@ -234,7 +235,7 @@ function permanentLine(text: string): { line: string; at: number } | undefined {
  * line stays too: the message classifies as the failure does.
  */
 export function mediaErrorMessage(err: unknown): string {
-    const message = (err as Error)?.message ?? String(err);
+    const message = err instanceof Error ? errorMessage(err) : ((err as Error)?.message ?? String(err));
     const errors = errorLines(message);
     if (!errors.length) return urlsToOrigins(message);
     const kept = errors.join('\n');

@@ -131,6 +131,13 @@ describe('classifyMediaError', () => {
 });
 
 describe('mediaErrorMessage', () => {
+  it('names the reason held in the cause of a failed fetch, with no URL path or query', () => {
+    const cause = new Error('connect ECONNREFUSED 127.0.0.1:45999');
+    const error = new TypeError('fetch failed', { cause });
+    const message = mediaErrorMessage(error);
+    expect(message).toBe('fetch failed (connect ECONNREFUSED 127.0.0.1:45999)');
+    expect(message).not.toContain('SECRET');
+});
   it('keeps the ERROR lines of an exec failure, without its argv and warnings', () => {
     const err = new Error('Command failed: yt-dlp -O ... https://vimeo.com/1\nWARNING: [vimeo] impersonation\n' +
       'ERROR: This format is DRM protected\nERROR: This format is DRM protected\n');
