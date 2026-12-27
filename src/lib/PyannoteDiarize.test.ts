@@ -105,7 +105,7 @@ describe('PyannoteDiarizer', () => {
     describe('a job that does not start', () => {
         const refused = () => vi.fn().mockRejectedValue(new TypeError('fetch failed', { cause: new Error('connect ECONNREFUSED') }));
         const answersNull = () => vi.fn().mockImplementation(async () => new Response('null', { status: 200 }));
-
+        const answersWithoutJobId = () => vi.fn().mockImplementation(async () => new Response('{}', { status: 200 }));
         const unhandledAfterTimeout = async (fetchStub: ReturnType<typeof vi.fn>, start: (diarizer: PyannoteDiarizer) => Promise<unknown>, message: string | RegExp) => {
             vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
             vi.spyOn(console, 'log').mockImplementation(() => { });
@@ -138,13 +138,24 @@ describe('PyannoteDiarizer', () => {
 
         it('leaves no unhandled rejection when pyannote answers the start of a voiceprint job with null', async () => {
             const unhandled = await unhandledAfterTimeout(answersNull(), diarizer => diarizer.generateVoiceprint('https://clips.invalid/a.mp3'),
-                /reading 'jobId'/);
+                'pyannote answered the start of the voiceprint job without a job id');
             expect(unhandled).toEqual([]);
         });
 
         it('leaves no unhandled rejection when pyannote answers the start of an identification job with null', async () => {
             const unhandled = await unhandledAfterTimeout(answersNull(), diarizer => diarizer.identifySingle('https://audio.invalid/a.mp3', []),
-                /reading 'jobId'/);
+                'pyannote answered the start of the identification job without a job id');
+            expect(unhandled).toEqual([]);
+        });
+        it('fails a voiceprint job at once when pyannote answers its start without a job id', async () => {
+            const unhandled = await unhandledAfterTimeout(answersWithoutJobId(), diarizer => diarizer.generateVoiceprint('https://clips.invalid/a.mp3'),
+                'pyannote answered the start of the voiceprint job without a job id');
+            expect(unhandled).toEqual([]);
+        });
+
+        it('fails an identification job at once when pyannote answers its start without a job id', async () => {
+            const unhandled = await unhandledAfterTimeout(answersWithoutJobId(), diarizer => diarizer.identifySingle('https://audio.invalid/a.mp3', []),
+                'pyannote answered the start of the identification job without a job id');
             expect(unhandled).toEqual([]);
         });
     });
