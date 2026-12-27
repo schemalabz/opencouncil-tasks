@@ -7,7 +7,7 @@ import crypto from 'crypto';
 import dotenv from 'dotenv';
 import { Task } from './pipeline.js';
 import mime from 'mime/lite';
-import { isUsingMinIO } from '../utils.js';
+import { isPathStyleStorage } from '../utils.js';
 import { spacesKeyForUrl, spacesUrlForKey } from './utils/spacesUrl.js';
 dotenv.config();
 
@@ -61,7 +61,7 @@ export interface SpacesClientConfig {
 }
 
 export function createSpacesClient(config: SpacesClientConfig = {}): aws.S3 {
-    const forcePathStyle = config.forcePathStyle ?? isUsingMinIO();
+    const forcePathStyle = config.forcePathStyle ?? isPathStyleStorage();
     return new S3({
         endpoint: config.endpoint ?? process.env.DO_SPACES_ENDPOINT,
         accessKeyId: config.key ?? process.env.DO_SPACES_KEY,

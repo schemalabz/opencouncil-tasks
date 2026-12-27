@@ -51,6 +51,8 @@ Value: <DROPLET_IP_ADDRESS>
 TTL: 300 (or auto)
 ```
 
+The [file storage](#file-storage) needs a record for its host too. `storage.opencouncil.dev` has none of its own: the wildcard record of `opencouncil.dev` covers it.
+
 **Verification:**
 ```bash
 # Wait a few minutes for DNS propagation, then:
@@ -182,6 +184,11 @@ module — project behavior (start script, hooks) comes from each app flake's
     enable = true;
     user = "opencouncil";
     group = "opencouncil";
+    # One S3 server for the uploads of all previews
+    storage = {
+      enable = true;
+      host = "storage.opencouncil.dev";
+    };
     projects = {
       opencouncil = lib.mkMerge [
         opencouncil.previews.opencouncil
@@ -197,6 +204,8 @@ module — project behavior (start script, hooks) comes from each app flake's
   # ... rest of configuration ...
 }
 ```
+
+Each project that uses the storage also needs its own `storage` block, which gives the variables their names (`DO_SPACES_*`). See `hosts/preview/configuration.nix` in [nix-openclaw](https://github.com/schemalabz/nix-openclaw), and [Shared file storage](https://github.com/schemalabz/pr-previews#shared-file-storage) in `pr-previews`.
 
 ### 3.4 Create the Environment File
 
@@ -218,11 +227,11 @@ Add the required environment variables:
 API_TOKENS=["your-preview-api-token-here"]
 
 # =============================================================================
-# Storage (DigitalOcean Spaces)
+# Storage
 # =============================================================================
-DO_SPACES_KEY=your-spaces-key
-DO_SPACES_SECRET=your-spaces-secret
-DO_SPACES_ENDPOINT=https://ams3.digitaloceanspaces.com
+# No storage key here: a preview gets its own bucket and key when it is created
+# (see "File storage"). These two are for a build that cannot use them.
+DO_SPACES_ENDPOINT=https://fra1.digitaloceanspaces.com
 DO_SPACES_BUCKET=your-bucket-name
 
 # =============================================================================
@@ -350,16 +359,25 @@ TASK_API_KEY=your-preview-api-token-here  # Same as in tasks .env
 
 ---
 
-Also align that instance's `DO_SPACES_ENDPOINT`, `DO_SPACES_BUCKET`, `DO_SPACES_KEY`, `DO_SPACES_SECRET`, and `CDN_URL` with preview-only storage before upload tests. Verify the running bucket: older shared app preview environments may still point at the production bucket. A URL from a different bucket correctly takes the direct-file path instead of the own-Spaces path.
+The `preview-link` comment also gives both previews one bucket, as in production: a file that a person uploads on the app preview takes the own-Spaces path here. With a manual override in `.env.local` after the first deploy, the app preview takes the bucket at its next deploy. A URL from a different bucket correctly takes the direct-file path.
 
 Restart `opencouncil-preview@<3000+N>` after changing its override. Verify the running process uses the paired tasks URL and that callbacks point back to `https://pr-N.opencouncil.dev`. Keep API keys out of logs and PR comments.
+
+## File storage
+
+The previews share one S3 server (SeaweedFS) on the preview host, at `https://storage.opencouncil.dev`. The [pr-previews](https://github.com/schemalabz/pr-previews) module runs it. Each preview has its own bucket and key. A file is at `https://storage.opencouncil.dev/<bucket>/<key>`, and `DO_SPACES_PATH_STYLE=true` selects this form.
+
+- A new push keeps the files. They go away when the PR closes. A linked app preview uses the same bucket, and the files stay until both PRs close.
+- All previews together may store 5 GB. After that, an upload fails on every preview without the label below. The label `preview-large-files` on the PR lets its preview go over that, up to 8 GB for all previews together. For linked previews, the label on one of the two PRs is enough. When you remove the label, the change applies at the next deploy.
+- When the server has less than 3 GB of free disk, an upload fails on every preview, with the label too.
+- A build from before this storage gets no key, so its uploads fail. Rebase the PR on `main`.
 
 ## Testing a preview during PR review
 
 To exercise a task endpoint against a running preview (`https://pr-<N>.tasks.opencouncil.dev`):
 
 - **Auth**: the preview runs on whatever `pr-<N>.tasks.opencouncil.dev` resolves to. Get the Bearer token from `API_TOKENS` in the preview's env file (`/var/lib/opencouncil-tasks-previews/.env` on that droplet). Verify with `GET /health` + the token → response includes `"authenticated": true`.
-- **Pipeline endpoints work**: previews carry real `DO_SPACES_*` credentials (their own `opencouncil-previews` bucket), the yt-dlp and deno the flake pinned at build, and `YTDLP_PROXY`. Storage and download stages are exercisable end to end. `./scripts/smoke.sh` locally remains the faster loop for a full pipeline run.
+- **Pipeline endpoints work**: previews have their own storage (see "File storage"), the yt-dlp and deno the flake pinned at build, and `YTDLP_PROXY`. Storage and download stages are exercisable end to end. `./scripts/smoke.sh` locally remains the faster loop for a full pipeline run.
 - **After editing the preview env**, restart the service: `systemctl restart opencouncil-tasks-preview@<40000+N>`. Confirm the variable actually loaded via `/proc/<MainPID>/environ` — `systemctl show -p Environment` does **not** show `EnvironmentFile` vars and gives a false negative.
 - **Capturing callbacks**: run a callback listener (`./scripts/cb-listener.py` — appends each callback body to a JSONL file) + ngrok locally, not on the droplet (its bare NixOS PATH has no python/node). The `callbackUrl` must be a domain or localhost — `validateUrl` rejects bare IPs.
 
