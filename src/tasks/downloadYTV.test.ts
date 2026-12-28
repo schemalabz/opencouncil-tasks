@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { inspect } from 'node:util';
+import { helpers } from 'ytdlp-nodejs';
 import {
   offlineSource, formatBytes, parseLoudnormStats, needsLoudnormCorrection, isSilentAudio,
   downloadUntilComplete, isCachedMediaFor, parseVideoStartShift, buildRewriteArgs,
@@ -816,6 +817,19 @@ if (process.env.FAKE_MODE === 'logged_in') {
     'ERROR: [vimeo] 123: ' + 'y'.repeat(120) + ' This video only works when logged-in. Use --cookies-from-browser ...\\n');
   process.exit(1);
 }
+if (process.env.FAKE_MODE === 'print') {
+  process.stdout.write(process.env.FAKE_STDOUT + '\\n');
+  process.exit(0);
+}
+if (process.env.FAKE_MODE === 'proxy_then_noise') {
+  process.stderr.write('ERROR: [youtube] x: Private video, asked through ' + args[args.indexOf('--proxy') + 1] + '\\n' + 'WARNING: cleaning up\\n'.repeat(50));
+  process.exit(1);
+}
+if (process.env.FAKE_MODE === 'hang' || (process.env.FAKE_MODE === 'hang_download' && !args.includes('-O'))) {
+  require('fs').writeFileSync(process.env.FAKE_STARTED, '');
+  setInterval(() => {}, 1000);
+  return;
+}
 if (args.includes('-O')) {
   process.stdout.write(JSON.stringify({ extractor_key: 'Youtube', id: 'dQw4w9WgXcQ', duration: 60 }) + '\\n');
   process.exit(0);
@@ -860,6 +874,75 @@ process.exit(1);
       '(Send the URL of a video page, a page that embeds a video player, or a media file.)');
   }, 20_000);
 
+  it('keeps the class of an ERROR line that more than 500 chars follow, without the proxy', async () => {
+    vi.stubEnv('FAKE_MODE', 'proxy_then_noise');
+    vi.spyOn(console, 'warn').mockImplementation(() => { });
+    const downloadMedia = await loadDownloadMedia();
+
+    const error = await downloadMedia('https://www.youtube.com/watch?v=dQw4w9WgXcQ', () => { }).catch((e: unknown) => e);
+
+    expect(error).toMatchObject({
+      name: 'MediaDownloadError',
+      message: 'ERROR: [youtube] x: Private video, asked through <proxy>',
+      mediaFailure: { reason: 'unavailable', retryable: false },
+    });
+    expect(inspect(error)).not.toMatch(/PROXYPASS|127\.0\.0\.1/);
+  }, 20_000);
+
+  describe.each([
+    'http://user:PROXYPASS@proxy.invalid:1080',
+    'socks5://user:PROXYPASS@proxy.invalid:1080',
+    'user:PROXYPASS@proxy.invalid:1080',
+  ])('with the proxy %s in the media info', (proxy) => {
+    it.each([
+      ['an unreadable line', `{"title": "via ${proxy}"`, 'yt-dlp printed unreadable media info: {"title": "via <proxy>"'],
+      ['a line without an id', `{"title": "via ${proxy}"}`, 'yt-dlp media info lacks an extractor or id: {"title": "via <proxy>"}'],
+      // The message quotes 200 chars: here they end inside the proxy
+      ['a proxy at the cut', `{"title": "${'x'.repeat(200 - 11 - proxy.indexOf('.invalid'))}${proxy}"}`, 'yt-dlp media info lacks an extractor or id: {"title": "xxx'],
+    ])('reports %s without the proxy', async (_case, stdout, message) => {
+      vi.stubEnv('YTDLP_PROXY', proxy);
+      vi.stubEnv('FAKE_MODE', 'print');
+      vi.stubEnv('FAKE_STDOUT', stdout);
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => { });
+      const { inspectMedia, downloadMedia } = await import('./downloadYTV.js');
+
+      const inspected = await inspectMedia('http://127.0.0.1:9/video');
+      const error = await downloadMedia('http://127.0.0.1:9/video', () => { }).catch((e: unknown) => e);
+
+      expect(inspected).toMatchObject({ supported: false, reason: 'error', message: expect.stringContaining(message) });
+      expect((error as Error).name).toBe('MediaDownloadError');
+      expect(inspect([inspected, error, warn.mock.calls], { depth: null })).not.toMatch(/PROXYPASS|proxy\.invalid|@proxy/);
+    }, 20_000);
+  });
+
+  it('names the time limit when a lookup hangs', async () => {
+    vi.stubEnv('FAKE_MODE', 'hang');
+    vi.stubEnv('FAKE_STARTED', path.join(dir, 'started'));
+    const { setTimeout: realSetTimeout } = globalThis;
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, ms?: number) =>
+      realSetTimeout(fn, ms === 60_000 ? 200 : ms)) as typeof setTimeout);
+    const { inspectMedia } = await import('./downloadYTV.js');
+
+    expect(await inspectMedia('http://127.0.0.1:9/video')).toMatchObject({
+      supported: false, reason: 'error', retryable: true, message: 'yt-dlp did not finish within its time limit of 60s',
+    });
+  }, 20_000);
+
+  it.each(['hang', 'hang_download'])('ends a cancelled call as a cancel, not as a yt-dlp failure (%s)', async (mode) => {
+    const started = path.join(dir, 'started');
+    vi.stubEnv('FAKE_MODE', mode);
+    vi.stubEnv('FAKE_STARTED', started);
+    const downloadMedia = await loadDownloadMedia();
+    const { newTaskControl, runWithTaskControl } = await import('../lib/taskControl.js');
+    const control = newTaskControl('t');
+
+    const result = runWithTaskControl(control, () => downloadMedia('https://www.youtube.com/watch?v=dQw4w9WgXcQ', () => { })).catch((e: unknown) => e);
+    await vi.waitFor(() => expect(fs.existsSync(started)).toBe(true), { timeout: 10_000, interval: 20 });
+    control.cancel.abort();
+
+    expect(await result).toMatchObject({ name: 'TaskCancelledError', message: 'Task cancelled while yt-dlp was running' });
+  }, 20_000);
+
   it('names the class and its hint when a long later ERROR line holds the class words', async () => {
     vi.stubEnv('FAKE_MODE', 'logged_in');
     const { inspectMedia, downloadMedia } = await import('./downloadYTV.js');
@@ -900,5 +983,60 @@ process.exit(1);
     for (const line of attempts) expect(Buffer.byteLength(line)).toBeLessThan(1024);
     expect(attempts.join('\n')).toContain('yt-dlp exited with code 1');
     expect(inspect(error)).not.toContain('SECRETTOK');
+  }, 20_000);
+});
+
+describe('the yt-dlp call of a download', () => {
+  let dir: string;
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ytdlp-argv-'));
+    // Answers the lookup without a duration, so no ffprobe runs. A download records its
+    // argv, reports 50 % through the template it was given, and writes the output.
+    const fake = path.join(dir, 'yt-dlp');
+    fs.writeFileSync(fake, `#!${process.execPath}
+const args = process.argv.slice(2);
+if (args.includes('-O')) {
+  process.stdout.write(JSON.stringify({ extractor_key: 'Youtube', id: 'dQw4w9WgXcQ' }) + '\\n');
+  process.exit(0);
+}
+require('fs').writeFileSync(${JSON.stringify(path.join(dir, 'argv.json'))}, JSON.stringify(args));
+const values = { status: 'downloading', downloaded_bytes: 50, total_bytes: 100 };
+const template = args[args.indexOf('--progress-template') + 1];
+process.stdout.write('\\r' + template.replace(/%\\(progress\\.(\\w+)\\)s/g, (_, k) => values[k] ?? 'NA'));
+require('fs').writeFileSync(args[args.indexOf('-o') + 1].replace('%(ext)s', 'mp4'), 'video');
+`, { mode: 0o755 });
+    vi.stubEnv('YTDLP_BIN_PATH', fake);
+    vi.stubEnv('YTDLP_PROXY', 'http://proxy.invalid:1');
+    vi.stubEnv('YTDLP_AUTO_UPDATE', 'false');
+    vi.stubEnv('DATA_DIR', path.join(dir, 'data'));
+    vi.resetModules();
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('gives yt-dlp the format, remux, proxy and progress arguments, and reports its progress', async () => {
+    vi.spyOn(helpers, 'findFFmpegBinary').mockReturnValue('/opt/ffmpeg');
+    const onProgress = vi.fn();
+    const { downloadMedia } = await import('./downloadYTV.js');
+    const url = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ';
+
+    await downloadMedia(url, onProgress);
+
+    const argv = JSON.parse(fs.readFileSync(path.join(dir, 'argv.json'), 'utf8'));
+    expect(argv).toEqual([
+      '--proxy', 'http://proxy.invalid:1',
+      '-o', path.join(dir, 'data', 'dQw4w9WgXcQ.%(ext)s'),
+      '--merge-output-format', 'mp4', '--remux-video', 'mp4', '--no-playlist',
+      '--ffmpeg-location', '/opt/ffmpeg',
+      '--progress-template', helpers.PROGRESS_STRING,
+      '-f', 'bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[height<=1080][ext=mp4]/bestvideo[height<=1080]+bestaudio/best',
+      url,
+    ]);
+    expect(onProgress).toHaveBeenCalledWith('yt-dlp', 50);
   }, 20_000);
 });

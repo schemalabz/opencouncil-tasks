@@ -1,6 +1,6 @@
-import { describe, it, expect } from 'vitest';
-import { execFile } from 'node:child_process';
-import { inspect, promisify } from 'node:util';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { inspect } from 'node:util';
+import { ChildProcessError, runChild } from '../../lib/childProcess.js';
 import { parseMediaInfo, toSourceInfo, cacheKeyFor, classifyMediaError, mediaErrorMessage, MediaDownloadError, MediaHttpError, sanitizeMediaUrl, loggableUrl, ytDlpFailure, type MediaInfo } from './mediaSource.js';
 
 // Real `yt-dlp -O MEDIA_INFO_TEMPLATE` output for the KEX TV page of Raseborg's 12.10.2026 council
@@ -63,6 +63,15 @@ describe('parseMediaInfo', () => {
 
   it('throws when the media info lacks an extractor or id', () => {
     expect(() => parseMediaInfo('{"title": "x"}')).toThrow(/lacks an extractor or id/);
+  });
+
+  it.each([
+    ['lacks an id', '{"webpage_url": "https://vimeo.com/1/SECRETHASH?token=SECRETTOK"}'],
+    ['is unreadable', '{"webpage_url": "https://vimeo.com/1/SECRETHASH?token=SECRETTOK"'],
+  ])('cuts the URLs to their origin when the info %s', (_case, stdout) => {
+    const err = (() => { try { parseMediaInfo(stdout); } catch (e) { return e; } })();
+    expect((err as Error).message).toContain('https://vimeo.com');
+    expect(inspect(err)).not.toContain('SECRET');
   });
 });
 
@@ -231,12 +240,14 @@ describe('loggableUrl', () => {
 });
 
 describe('ytDlpFailure', () => {
-  const run = promisify(execFile);
   const failureOf = (call: Promise<unknown>): Promise<Error> =>
     call.then(() => { throw new Error('the call succeeded'); }, (e: Error) => e);
   const PROXY = 'http://user:PROXYPASS@127.0.0.1:1';
   const URL_WITH_QUERY = 'http://127.0.0.1:1/page.html?token=SECRETTOK';
-  // No cause, cmd, stderr, stdout or spawnargs.
+  const exited = (stderr: string, code = 1) => new ChildProcessError('yt-dlp', code, null, false, '', stderr);
+  beforeEach(() => { vi.stubEnv('YTDLP_PROXY', PROXY); });
+  afterEach(() => { vi.unstubAllEnvs(); });
+  // No cause, stderr, stdout or spawnargs.
   const expectNoRawFields = (err: Error) => {
     expect(err.cause).toBeUndefined();
     expect(Object.keys(err)).toEqual([]);
@@ -244,9 +255,9 @@ describe('ytDlpFailure', () => {
 
   it('keeps the ERROR lines of a failed call, and classifies it as the raw error is classified', async () => {
     const script = `process.stderr.write('[debug] ' + process.argv.slice(1).join(' ') + '\\nERROR: Unsupported URL: ${URL_WITH_QUERY}\\n'); process.exit(1)`;
-    const raw = await failureOf(run(process.execPath, ['-e', script, '--', '--proxy', PROXY, URL_WITH_QUERY]));
+    const raw = await failureOf(runChild(process.execPath, ['-e', script, '--', '--proxy', PROXY, URL_WITH_QUERY], { env: process.env }));
 
-    const failure = ytDlpFailure(raw, { proxy: PROXY });
+    const failure = ytDlpFailure(raw);
 
     expect(failure.message).toBe('ERROR: Unsupported URL: http://127.0.0.1:1');
     expect(classifyMediaError(failure)).toEqual(classifyMediaError(raw));
@@ -256,8 +267,7 @@ describe('ytDlpFailure', () => {
   });
 
   it('names the time limit when the call runs out of time', async () => {
-    const raw = await failureOf(run(process.execPath, ['-e', 'setTimeout(() => { }, 10_000)', '--', URL_WITH_QUERY], { timeout: 200 }));
-    expect(raw.message).toMatch(/^Command failed: /);
+    const raw = await failureOf(runChild(process.execPath, ['-e', 'setTimeout(() => { }, 10_000)', '--', URL_WITH_QUERY], { env: process.env, timeoutMs: 200 }));
 
     const failure = ytDlpFailure(raw, { timeoutMs: 200 });
 
@@ -266,35 +276,50 @@ describe('ytDlpFailure', () => {
   });
 
   it('names the code of a start failure, without the argv that holds the proxy', async () => {
-    const raw = await failureOf(run('/nonexistent/yt-dlp', ['--proxy', PROXY, URL_WITH_QUERY]));
+    const raw = await failureOf(runChild('/nonexistent/yt-dlp', ['--proxy', PROXY, URL_WITH_QUERY], { env: process.env }));
     expect(inspect(raw)).toContain('PROXYPASS');
 
-    const failure = ytDlpFailure(raw, { proxy: PROXY });
+    const failure = ytDlpFailure(raw);
 
     expect(failure.message).toBe('yt-dlp could not start (ENOENT)');
     expectNoRawFields(failure);
     expect(inspect(failure)).not.toMatch(/SECRETTOK|PROXYPASS/);
   });
 
-  it('reads the failures that ytdlp-nodejs rebuilds from the process', () => {
-    expect(ytDlpFailure(new Error('Failed to start yt-dlp process: spawn /bin/yt-dlp EACCES')).message)
-      .toBe('yt-dlp could not start (EACCES)');
-    expect(ytDlpFailure(new Error(`yt-dlp exited with code 2: WARNING: a\nretrying ${URL_WITH_QUERY}\n`)).message)
-      .toBe('yt-dlp exited with code 2: WARNING: a\nretrying http://127.0.0.1:1');
+  it('names the code when the binary is not executable', async () => {
+    const raw = await failureOf(runChild(import.meta.filename, [], { env: process.env }));
+    expect(ytDlpFailure(raw).message).toBe('yt-dlp could not start (EACCES)');
   });
 
-  it('names yt-dlp and the stop when ytdlp-nodejs reports no exit code', () => {
-    const progress = Array.from({ length: 40 }, (_, i) => `[download]  ${i}.0% of ~ 1.00GiB at 2.00MiB/s ETA 05:00 (frag ${i}/100)`).join('\n');
-    const failure = ytDlpFailure(new Error(`yt-dlp exited with code null: ${progress}\n`));
+  it('names the exit code, with the output when there is any', () => {
+    expect(ytDlpFailure(exited(`WARNING: a\nretrying ${URL_WITH_QUERY}\n`, 2)).message)
+      .toBe('yt-dlp exited with code 2: WARNING: a\nretrying http://127.0.0.1:1');
+    expect(ytDlpFailure(exited('', 2)).message).toBe('yt-dlp exited with code 2');
+  });
 
-    expect(failure.message).toMatch(/^yt-dlp stopped without an exit code: …/);
+  it('names the signal that stopped the process', () => {
+    const progress = Array.from({ length: 40 }, (_, i) => `[download]  ${i}.0% of ~ 1.00GiB at 2.00MiB/s ETA 05:00 (frag ${i}/100)`).join('\n');
+    const failure = ytDlpFailure(new ChildProcessError('yt-dlp', null, 'SIGKILL', false, '', `${progress}\n`));
+
+    expect(failure.message).toMatch(/^yt-dlp stopped by SIGKILL: …/);
     expect(failure.message).toMatch(/\(frag 39\/100\)$/);
     expect(failure.message.length).toBeLessThanOrEqual(600);
   });
 
+  it('keeps an error that is not of a process, without the proxy and the URL path', async () => {
+    // spawn refuses a null byte with an error that quotes the argument
+    const raw = await failureOf(runChild(process.execPath, [`${PROXY} ${URL_WITH_QUERY}\0`], { env: process.env }));
+    expect(raw.message).toContain('PROXYPASS');
+
+    const failure = ytDlpFailure(raw);
+
+    expect(failure.message).toContain('must be a string without null bytes');
+    expect(inspect(failure)).not.toMatch(/SECRETTOK|PROXYPASS/);
+  });
+
   it('keeps a short tail of the output when there is no ERROR line', () => {
     const stderr = Array.from({ length: 2000 }, (_, i) => `WARNING: warning ${i} for ${URL_WITH_QUERY}`).join('\n');
-    const failure = ytDlpFailure(new Error(`yt-dlp exited with code 1: ${stderr}`), { proxy: PROXY });
+    const failure = ytDlpFailure(exited(stderr));
 
     expect(failure.message).toMatch(/^yt-dlp exited with code 1: …/);
     expect(failure.message).toMatch(/warning 1999 for http:\/\/127\.0\.0\.1:1$/);
@@ -306,35 +331,37 @@ describe('ytDlpFailure', () => {
     const first = `ERROR: [generic] Unable to download webpage: ${'x'.repeat(900)}`;
     const others = Array.from({ length: 50 }, (_, i) => `ERROR: another failure ${i}`);
 
-    expect(ytDlpFailure(new Error([first, ...others].join('\n'))).message).toBe(`${first}…`);
+    expect(ytDlpFailure(exited([first, ...others].join('\n'))).message).toBe(`${first}…`);
 
-    const capped = ytDlpFailure(new Error(['ERROR: first', ...others].join('\n'))).message;
+    const capped = ytDlpFailure(exited(['ERROR: first', ...others].join('\n'))).message;
     expect(capped).toMatch(/^ERROR: first\nERROR: another failure 0\n/);
     expect(capped.length).toBeLessThanOrEqual(600);
   });
 
   it('replaces the proxy before it cuts the URLs', () => {
-    const failure = ytDlpFailure(new Error(`ERROR: Unable to connect to proxy ${PROXY}`), { proxy: PROXY });
+    const failure = ytDlpFailure(exited(`ERROR: Unable to connect to proxy ${PROXY}`));
     expect(failure.message).toBe('ERROR: Unable to connect to proxy <proxy>');
   });
 
-  describe('classifies the converted error as the raw error is classified', () => {
-    it('reads an ERROR line that follows the prefix of ytdlp-nodejs', () => {
-      const raw = new Error('yt-dlp exited with code 1: ERROR: [youtube] x: Video unavailable\nERROR: postprocessing failed\n');
-      const failure = ytDlpFailure(raw);
+  describe('classifies the converted error as the whole stderr is classified', () => {
+    // The message of a ChildProcessError holds only the last 500 chars
+    const classOf = (stderr: string) => classifyMediaError(new Error(stderr));
 
-      expect(classifyMediaError(failure)).toEqual(classifyMediaError(raw));
+    it('reads the ERROR lines', () => {
+      const stderr = 'ERROR: [youtube] x: Video unavailable\nERROR: postprocessing failed\n';
+      const failure = ytDlpFailure(exited(stderr));
+
+      expect(classifyMediaError(failure)).toEqual(classOf(stderr));
       expect(failure.message).toBe('ERROR: [youtube] x: Video unavailable\nERROR: postprocessing failed');
     });
 
     it('keeps a permanent pattern that the tail of a text with no ERROR line would cut off', () => {
       const output = '[facebook] 985543467438673: This video is only available for registered users. ' +
         'Use --cookies for the authentication. ' + 'Retrying the request. '.repeat(14);
-      const raw = new Error(`yt-dlp exited with code 1: ${output}`);
       expect(output.length).toBeGreaterThan(300);
-      const failure = ytDlpFailure(raw);
+      const failure = ytDlpFailure(exited(output));
 
-      expect(classifyMediaError(failure)).toEqual(classifyMediaError(raw));
+      expect(classifyMediaError(failure)).toEqual(classOf(output));
       expect(classifyMediaError(failure).reason).toBe('login_required');
       expect(failure.message.length).toBeLessThanOrEqual(600);
     });
@@ -342,23 +369,22 @@ describe('ytDlpFailure', () => {
     it('keeps a permanent pattern in an ERROR line past the cap', () => {
       const lines = Array.from({ length: 40 }, (_, i) => `ERROR: [vimeo] fragment ${i} not available, retrying later`);
       lines.push('ERROR: [vimeo] 1234971994: The web client only works when logged-in. Use --cookies');
-      const raw = new Error(lines.join('\n'));
-      const failure = ytDlpFailure(raw);
+      const failure = ytDlpFailure(exited(lines.join('\n')));
 
-      expect(classifyMediaError(failure)).toEqual(classifyMediaError(raw));
+      expect(classifyMediaError(failure)).toEqual(classOf(lines.join('\n')));
       expect(failure.message.startsWith(lines[0])).toBe(true);
       expect(failure.message.length).toBeLessThanOrEqual(600);
     });
 
     it('keeps the class through mediaErrorMessage when a long later ERROR line holds it', () => {
-      const raw = new Error([
+      const stderr = [
         `ERROR: [generic] Unable to extract something: ${'x'.repeat(450)}`,
         `ERROR: [vimeo] 123: ${'y'.repeat(120)} This video only works when logged-in. Use --cookies-from-browser ...`,
-      ].join('\n'));
-      const failure = ytDlpFailure(raw);
+      ].join('\n');
+      const failure = ytDlpFailure(exited(stderr));
 
       expect(classifyMediaError(new Error(mediaErrorMessage(failure))).reason).toBe('login_required');
-      expect(classifyMediaError(new Error(mediaErrorMessage(failure)))).toEqual(classifyMediaError(raw));
+      expect(classifyMediaError(new Error(mediaErrorMessage(failure)))).toEqual(classOf(stderr));
       expect(new MediaDownloadError(failure).message).toContain('only works when logged-in');
       expect(mediaErrorMessage(failure)).toBe(failure.message);
 
@@ -369,10 +395,11 @@ describe('ytDlpFailure', () => {
       expect(new MediaDownloadError(failure).message).toContain(`(${hint})`);
     });
 
-    it('keeps a long first ERROR line after a prefix whole', () => {
-      const first = `ERROR: [generic] Unable to download webpage: ${'x'.repeat(900)}`;
-      const failure = ytDlpFailure(new Error(`yt-dlp exited with code 1: ${first}\nERROR: more`));
-      expect(failure.message.startsWith(first)).toBe(true);
+    it('reads an ERROR line that more than 500 chars follow', () => {
+      const failure = ytDlpFailure(exited(`ERROR: [youtube] x: Private video\n${'WARNING: cleaning up\n'.repeat(50)}`));
+
+      expect(failure.message).toBe('ERROR: [youtube] x: Private video');
+      expect(classifyMediaError(failure)).toMatchObject({ reason: 'unavailable', permanent: true });
     });
   });
 });

@@ -1,5 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import fs from 'fs';
 import fsp from 'fs/promises';
+import http from 'http';
+import type { AddressInfo } from 'net';
 import os from 'os';
 import path from 'path';
 import {
@@ -461,5 +464,123 @@ describe('downloadFile', () => {
     // cache as a size mismatch and pull the whole source again — on every single call —
     // so the tell is that no third request went out to re-download it.
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('with stand-in ffmpeg and ffprobe binaries', () => {
+  let dir: string;
+  let dataDir: string;
+
+  const writeBinary = async (name: string, script: string) => {
+    const file = path.join(dir, name);
+    await fsp.writeFile(file, `#!${process.execPath}\n${script}`, { mode: 0o755 });
+    return file;
+  };
+
+  beforeEach(async () => {
+    for (const method of ['log', 'warn', 'error'] as const) vi.spyOn(console, method).mockImplementation(() => { });
+    dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'mediaops-binaries-'));
+    dataDir = path.join(dir, 'data');
+    await fsp.mkdir(dataDir);
+    vi.stubEnv('DATA_DIR', dataDir);
+    vi.resetModules();
+  });
+
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    await fsp.rm(dir, { recursive: true, force: true });
+  });
+
+  describe('splitAndUploadMedia', () => {
+    const MEDIA_URL = 'https://media.invalid/meeting.mp3';
+    let storage: http.Server;
+    let putStatus: number;
+    let cached: string;
+
+    const load = async () => ({
+      ...(await import('./mediaOperations.js')),
+      ...(await import('../../lib/cancelFixtures.js')),
+    });
+    const split = async (onProgress: (stage: string, percent: number) => void = () => { }) => {
+      const { splitAndUploadMedia } = await load();
+      return splitAndUploadMedia(MEDIA_URL, 'audio', [{ startTimestamp: 1, endTimestamp: 4 }], 'voiceprints/c/p', onProgress);
+    };
+
+    beforeEach(async () => {
+      putStatus = 200;
+      storage = http.createServer((req, res) => {
+        req.resume().on('end', () => {
+          res.writeHead(req.method === 'HEAD' ? 404 : putStatus, { ETag: '"0"' }).end();
+        });
+      });
+      await new Promise<void>(resolve => storage.listen(0, '127.0.0.1', resolve));
+      vi.stubEnv('DO_SPACES_ENDPOINT', `http://127.0.0.1:${(storage.address() as AddressInfo).port}`);
+      vi.stubEnv('DO_SPACES_BUCKET', 'STUB_BUCKET');
+      vi.stubEnv('DO_SPACES_KEY', 'k');
+      vi.stubEnv('DO_SPACES_SECRET', 's');
+      vi.stubEnv('FFMPEG_BIN_PATH', await writeBinary('ffmpeg', `require('fs').writeFileSync(process.argv.at(-1), 'clip');`));
+      vi.stubGlobal('fetch', async () => new Response(null, { status: 405 }));
+      cached = (await load()).downloadCachePath(MEDIA_URL);
+      await fsp.writeFile(cached, 'source');
+    });
+
+    afterEach(async () => {
+      await new Promise<void>(resolve => {
+        storage.close(() => resolve());
+        storage.closeAllConnections();
+      });
+    });
+
+    it('leaves only the cached input when it is cancelled at the upload', async () => {
+      const { startTask } = await load();
+      let ended: Promise<any> | undefined;
+      let filesAtUpload: string[] = [];
+      const task = startTask((_input: object, onProgress) => split((stage, percent) => {
+        if (stage === 'uploading' && !ended) {
+          filesAtUpload = fs.readdirSync(dataDir);
+          ended = task.cancel(5_000);
+        }
+        onProgress(stage, percent);
+      }), {}, async () => new Response(null, { status: 405 }));
+      await task.completion;
+
+      expect(await ended).toMatchObject({ status: 'cancelled' });
+      expect(filesAtUpload).toHaveLength(2);
+      expect(fs.readdirSync(dataDir)).toEqual([path.basename(cached)]);
+    });
+
+    it('leaves only the cached input when the upload fails', async () => {
+      putStatus = 403;
+      await expect(split()).rejects.toMatchObject({ statusCode: 403 });
+      expect(fs.readdirSync(dataDir)).toEqual([path.basename(cached)]);
+    });
+
+    it('leaves only the cached input after the upload', async () => {
+      await expect(split()).resolves.toMatchObject({ duration: 3 });
+      expect(fs.readdirSync(dataDir)).toEqual([path.basename(cached)]);
+    });
+
+    it('reports the failure of the upload when the clip cannot be removed', async () => {
+      putStatus = 403;
+      const refuse = () => { throw new Error('EACCES'); };
+      await expect(split((stage) => {
+        if (stage !== 'uploading') return;
+        vi.spyOn(fs, 'unlinkSync').mockImplementation(refuse);
+        vi.spyOn(fs, 'rmSync').mockImplementation(refuse);
+      })).rejects.toMatchObject({ statusCode: 403 });
+    });
+  });
+
+  it.each(['getMediaDurationSeconds', 'getVideoResolution'] as const)('%s names the reason of ffprobe for a missing file', async (name) => {
+    // As the real one does: `-v quiet` empties stderr, for an error too
+    vi.stubEnv('FFPROBE_PATH', await writeBinary('ffprobe', `
+const args = process.argv;
+if (args[args.indexOf('-v') + 1] !== 'quiet') console.error(args.at(-1) + ': No such file or directory');
+process.exitCode = 1;`));
+    const operations = await import('./mediaOperations.js');
+
+    await expect(operations[name](path.join(dir, 'missing.mp4'))).rejects.toThrow(/missing\.mp4: No such file or directory/);
   });
 });

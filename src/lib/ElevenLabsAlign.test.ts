@@ -3,6 +3,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { forcedAlign, AlignmentError } from './ElevenLabsAlign.js';
+import { TaskCancelledError, newTaskControl, runWithTaskControl } from './taskControl.js';
 
 const okResponse = {
     words: [
@@ -22,6 +23,7 @@ describe('forcedAlign', () => {
 
     afterEach(() => {
         fs.rmSync(audioFile, { force: true });
+        vi.useRealTimers();
         vi.restoreAllMocks();
     });
 
@@ -70,5 +72,42 @@ describe('forcedAlign', () => {
         ));
         const words = await forcedAlign(audioFile, 'Ξεκινάμε την');
         expect(words).toHaveLength(2);
+    });
+
+    /** A fetch that never answers, and ends as fetch does when its signal aborts. */
+    const pendingFetch = () => vi.fn((_url: string, init: RequestInit) => new Promise<Response>((_, reject) => {
+        init.signal!.addEventListener('abort', () => reject(init.signal!.reason));
+    }));
+
+    it('ends with the cancel of its task, and makes no second attempt', async () => {
+        const fetchMock = pendingFetch();
+        vi.stubGlobal('fetch', fetchMock);
+        const control = newTaskControl('task');
+        const result = runWithTaskControl(control, () => forcedAlign(audioFile, 'x')).catch((e: unknown) => e);
+        await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+
+        control.cancel.abort();
+
+        expect(await Promise.race([result, new Promise(resolve => setTimeout(resolve, 500))])).toBeInstanceOf(TaskCancelledError);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the time limit of 120 s for each attempt', async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        const fetchMock = pendingFetch();
+        vi.stubGlobal('fetch', fetchMock);
+        const attempts = async (count: number) => {
+            while (fetchMock.mock.calls.length < count) await new Promise(resolve => setImmediate(resolve));
+        };
+        const result = forcedAlign(audioFile, 'x').catch((e: unknown) => e);
+        await attempts(1);
+
+        await vi.advanceTimersByTimeAsync(119_999);
+        expect(fetchMock.mock.calls[0][1].signal!.aborted).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        await attempts(2);
+        await vi.advanceTimersByTimeAsync(120_000);
+
+        expect(await result).toBeInstanceOf(AlignmentError);
     });
 });

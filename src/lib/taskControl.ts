@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { setMaxListeners } from 'node:events';
 
 /**
  * Cooperative cancellation & LLM-mode control for a running task.
@@ -37,7 +38,10 @@ export type TaskControl = {
 const storage = new AsyncLocalStorage<TaskControl>();
 
 export function newTaskControl(taskId: string): TaskControl {
-    return { taskId, cancel: new AbortController(), promote: new AbortController(), llmMode: 'batch' };
+    const cancel = new AbortController();
+    // Each open wait of the task listens to this one signal, so more than Node's default of 10 is no leak.
+    setMaxListeners(0, cancel.signal);
+    return { taskId, cancel, promote: new AbortController(), llmMode: 'batch' };
 }
 
 export function runWithTaskControl<R>(control: TaskControl, fn: () => Promise<R>): Promise<R> {
@@ -82,4 +86,31 @@ export function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> 
         const timer = setTimeout(done, ms);
         signal?.addEventListener('abort', done, { once: true });
     });
+}
+
+/**
+ * Runs an HTTP request with a time limit, and ends it at once when the current task is
+ * cancelled. The request passes the signal to fetch, and must read the body before it
+ * returns: neither the limit nor the cancel reaches it after that.
+ *
+ * A cancel rejects with TaskCancelledError, the time limit with a TimeoutError.
+ */
+export async function withTimeoutAndCancel<T>(timeoutMs: number, request: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    throwIfCancelled();
+    const cancelSignal = getTaskControl()?.cancel.signal;
+    // Not AbortSignal.any([AbortSignal.timeout(timeoutMs), cancelSignal]): on Node 20 the
+    // timeout signal can be garbage collected there, and the time limit then never fires.
+    const controller = new AbortController();
+    const onCancel = () => controller.abort(new TaskCancelledError('Task cancelled during a request'));
+    const timer = setTimeout(
+        () => controller.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError')),
+        timeoutMs,
+    );
+    cancelSignal?.addEventListener('abort', onCancel, { once: true });
+    try {
+        return await request(controller.signal);
+    } finally {
+        clearTimeout(timer);
+        cancelSignal?.removeEventListener('abort', onCancel);
+    }
 }
