@@ -800,7 +800,7 @@ describe('isCachedMediaFor', () => {
 });
 
 describe('a failed yt-dlp call in a download', () => {
-  const PROXY = 'http://user:PROXYPASS@127.0.0.1:1';
+  const PROXY = 'http://user:PROXYPASS@127.0.0.2:1';
   let dir: string;
 
   // A stand-in for the yt-dlp binary. The lookup (`-O`) of a YouTube URL succeeds; any

@@ -31,6 +31,39 @@ describe('parseMediaInfo', () => {
     });
   });
 
+  it.each([
+    ['Generic', 'SECRET', 'https://x.example/clip.mp4?sig=ab/SECRET', 'clip'],
+    ['HTML5MediaEmbed', 'SECRET-1', 'https://x.example/a/my%20page?sig=ab/SECRET', 'my page'],
+    ['Generic', 'SECRET', 'https://x.example/?sig=ab/SECRET', undefined],
+    ['Generic', 'SECRET', undefined, undefined],
+    ['Vimeo', '123456', 'https://vimeo.com/123456', '123456'],
+    ['Moviepilot', 'abc?token=SECRET', 'https://m.example/abc', 'abc'],
+  ])('names a %s source with the id %s and the page %s as %s', (extractor, id, webpageUrl, shown) => {
+    expect(toSourceInfo(info({ extractor, id, webpageUrl })).id).toBe(shown);
+  });
+
+  it('keeps the name of a file that the server found without yt-dlp', () => {
+    expect(toSourceInfo(info({ extractor: 'Generic', id: 'meeting.mp4', direct: true })).id).toBe('meeting.mp4');
+  });
+
+  it.each([
+    ['Generic', 'SECRET', 'generic video #SECRET', undefined],
+    ['HTML5MediaEmbed', '?token=SECRET', 'html5 video #?token=SECRET', undefined],
+    ['Generic', 'direct', 'direct', 'direct'],
+    ['Generic', 'page', 'What now? The council of 5 May', 'What now? The council of 5 May'],
+    ['Moviepilot', 'abc?token=SECRET', 'moviepilot video #abc?token=SECRET', 'moviepilot video #abc'],
+    ['Vimeo', '123456', 'Fullmäktige', 'Fullmäktige'],
+  ])('gives a %s source with the id %s and the title %j the title %j', (extractor, id, title, shown) => {
+    expect(toSourceInfo(info({ extractor, id, title })).title).toBe(shown);
+  });
+
+  it('leaves the id out of a message that quotes the output', () => {
+    expect(() => parseMediaInfo('{"extractor_key": null, "id": "SECRET", "title": "generic video #SECRET"}')).toThrow('"title": "generic video #…"}');
+    expect(() => parseMediaInfo('{"extractor_key": null, "id": "SECRET", "title": "Live"}'))
+      .toThrow('yt-dlp media info lacks an extractor or id: {"extractor_key": null, "id": "…", "title": "Live"}');
+    expect(() => parseMediaInfo('{"id": "SECRET", "title": "Li')).toThrow('yt-dlp printed unreadable media info: {"id": "…", "title": "Li');
+  });
+
   it('marks a plain media file as direct, with nothing the file does not report', () => {
     const parsed = parseMediaInfo('{"extractor_key": "Generic", "id": "20261021_RMK__LXIII_CZ4_720", ' +
       '"title": "20261021_RMK__LXIII_CZ4_720", "duration": null, "live_status": null, "direct": true}');
@@ -160,6 +193,11 @@ describe('MediaDownloadError', () => {
     });
   });
 
+  it('keeps the words that the server added to a clean message', () => {
+    const message = 'Livestream VOD not downloadable — ERROR: [generic] Unable to download webpage: timed out. The recording likely had not finished processing at the source.';
+    expect(new MediaDownloadError(new Error(message)).message).toBe(message);
+  });
+
   it('can mark invalid inputs as nonretryable without treating transient failures that way', () => {
     expect(new MediaDownloadError(new Error('invalid input'), false).mediaFailure)
       .toEqual({ reason: 'error', retryable: false });
@@ -242,7 +280,7 @@ describe('loggableUrl', () => {
 describe('ytDlpFailure', () => {
   const failureOf = (call: Promise<unknown>): Promise<Error> =>
     call.then(() => { throw new Error('the call succeeded'); }, (e: Error) => e);
-  const PROXY = 'http://user:PROXYPASS@127.0.0.1:1';
+  const PROXY = 'http://user:PROXYPASS@127.0.0.2:1';
   const URL_WITH_QUERY = 'http://127.0.0.1:1/page.html?token=SECRETTOK';
   const exited = (stderr: string, code = 1) => new ChildProcessError('yt-dlp', code, null, false, '', stderr);
   beforeEach(() => { vi.stubEnv('YTDLP_PROXY', PROXY); });
@@ -264,6 +302,107 @@ describe('ytDlpFailure', () => {
     expect(mediaErrorMessage(failure)).toBe(mediaErrorMessage(raw));
     expectNoRawFields(failure);
     expect(inspect(failure)).not.toMatch(/SECRETTOK|PROXYPASS/);
+  });
+
+  // yt-dlp makes an id from the last part of a link that it has no reader for: the text after the last
+  // slash, decoded, with the query and the fragment. The id can look like anything, a reason included.
+  const NO_FORMATS = 'No video formats found';
+  it.each([
+    'SECRET', '*~hmac=SECRET', 'stream?token=SECRET', 'live#token=SECRET', 'live;token=SECRET', 'my video?token=SE: CRET', 'live?token=ab\nSECRET',
+    'login?SECRET', 'login;t=SECRET', 'Login-SECRET', 'Error SECRET', 'The SECRET', 'Unable to SECRET', 'a: Invalid SECRET', 'x\nabc: SECRET', '[generic] SECRET', "SECRET' is not",
+  ])('shows nothing of the id %j', (id) => {
+    for (const tag of ['generic', 'html5']) {
+      const failure = ytDlpFailure(exited(`ERROR: [${tag}] ${id}: ${NO_FORMATS}!; please report this issue on  https://github.com/yt-dlp/yt-dlp/issues?q= , filling out the template`));
+      expect(failure.message).not.toMatch(/SECRET|CRET/);
+      expect(failure.message).toContain(`ERROR: [${tag}] `);
+      expect(failure.message).toContain(NO_FORMATS);
+    }
+    expect(mediaErrorMessage(new Error(`ERROR: [generic] ${id}: ${NO_FORMATS}!`))).not.toMatch(/SECRET|CRET/);
+    expect(ytDlpFailure(exited(`[info] ${id}: Downloading 1 format(s): 0`)).message).not.toMatch(/SECRET|CRET/);
+  });
+
+  it.each([
+    ['ERROR: [generic] SECRET: Unable to download webpage: HTTP Error 404: Not Found (caused by <HTTPError 404: Not Found>)', 'ERROR: [generic] Unable to download webpage: HTTP Error 404: Not Found'],
+    ['ERROR: [generic] Unable to download webpage: HTTP Error 410: SECRET', 'ERROR: [generic] Unable to download webpage: HTTP Error 410: Gone'],
+    ['ERROR: [generic] SECRET: Unable to download webpage: [Errno 111] Connection refused (caused by TransportError(1))', 'ERROR: [generic] Unable to download webpage: Connection refused'],
+    ['ERROR: [html5] SECRET-1: This video is DRM protected', 'ERROR: [html5] This video is DRM protected'],
+    ['ERROR: [generic] SECRET: This video is only available for registered users', 'ERROR: [generic] only available for registered users'],
+    ['ERROR: [generic] SECRET: Words that nobody knows', 'ERROR: [generic] reason not shown'],
+    ["ERROR: [generic] SECRET: Unable to download webpage: ('Unable to connect to proxy', OSError('Tunnel connection failed: 407 SECRET'))", 'ERROR: [generic] Unable to download webpage: Unable to connect to proxy: Tunnel connection failed: 407'],
+    ["ERROR: [generic] '/page?token=SECRET' is not a valid URL", 'ERROR: [generic] is not a valid URL'],
+  ])('keeps the reason that it knows of %j', (stderr, shown) => {
+    const failure = ytDlpFailure(exited(stderr));
+    expect(failure.message).toBe(shown);
+    // The server cleans a message up to three times
+    expect(mediaErrorMessage(new Error(mediaErrorMessage(failure)))).toBe(shown);
+    expect(classifyMediaError(failure)).toEqual(classifyMediaError(new Error(stderr)));
+  });
+
+  it.each([
+    ['ERROR: [vimeo] 123456: The web client only works when logged-in'],
+    ['ERROR: [youtube] dQw4w9WgXcQ: Video unavailable. This video has been removed'],
+    ['ERROR: [facebook] 1234: The video is not available, Facebook said: Login first'],
+    ['ERROR: [moviepilot] abc?SECRET: Unable to extract title', 'ERROR: [moviepilot] abc: Unable to extract title'],
+    ['ERROR: [moviepilot] a[b?SECRET: Unable to extract title', 'ERROR: [moviepilot] a[b: Unable to extract title'],
+    ["ERROR: Unsupported URL: https://x.example/page?title=O'Brien&token=SECRET", 'ERROR: Unsupported URL: https://x.example'],
+    ['ERROR: [moviepilot] abc?token=SECRET: Unable to extract title', 'ERROR: [moviepilot] abc: Unable to extract title'],
+  ])('keeps the id and the words of another reader, and not a query: %s', (line, shown = line) => {
+    expect(ytDlpFailure(exited(line)).message).toBe(shown);
+  });
+
+  // The words of yt-dlp for a proxy that it cannot reach, through its two network libraries
+  const unreachable = (reader: string, host: string, port: number) => [
+    `ERROR: [${reader}] Unable to download webpage: ('Unable to connect to proxy', NameResolutionError("HTTPConnection(host='${host}', port=${port}): Failed to resolve '${host}' ([Errno -2] Name or service not known)")) (caused by ProxyError('(\\'Unable to connect to proxy\\', NameResolutionError("HTTPConnection(host=\\'${host}\\', port=${port}): Failed to resolve \\'${host}\\' ([Errno -2] Name or service not known)"))'))`,
+    `ERROR: [${reader}] 123456: Unable to download webpage: Failed to perform, curl: (5) Could not resolve proxy: ${host}. See https://curl.se/libcurl/c/libcurl-errors.html first`,
+    `ERROR: [${reader}] 123456: Unable to download webpage: Failed to perform, curl: (7) Failed to connect to ${host} port ${port} after 0 ms: Could not connect to server`,
+  ];
+  it.each([
+    ['http://user:PROXYPASS@proxyhost.invalid:1080', 'proxyhost.invalid'], ['user:PROXYPASS@proxyhost.invalid:1080', 'proxyhost.invalid'],
+    ['socks5://user:PROXYPASS@127.0.0.3:1080', '127.0.0.3'], ['http://user:PROXYPASS@[fd00::7]:1080', 'fd00::7'], ['http://user:PROXYPASS@gateway:1080', 'gateway'],
+  ])('hides the parts of the proxy address %s, and keeps what failed', (proxy, host) => {
+    vi.stubEnv('YTDLP_PROXY', proxy);
+    for (const reader of ['vimeo', 'generic']) {
+      const raw = unreachable(reader, host, 1080);
+      const [resolve, curlResolve, curlConnect] = raw.map(line => ytDlpFailure(exited(line)).message);
+      for (const message of [resolve, curlResolve, curlConnect, ...raw.map(line => mediaErrorMessage(new Error(line)))]) {
+        expect(message).not.toContain(host);
+        expect(message).not.toMatch(/1080|PROXYPASS/);
+      }
+      expect(resolve).toMatch(/Unable to connect to proxy.*Failed to resolve/);
+      expect(curlResolve).toContain('Could not resolve proxy');
+      expect(curlConnect).toContain('Failed to connect');
+      raw.forEach(line => expect(classifyMediaError(ytDlpFailure(exited(line)))).toEqual(classifyMediaError(new Error(line))));
+    }
+    expect(ytDlpFailure(exited(unreachable('vimeo', host, 1080)[2])).message).toContain('Failed to connect to <proxy> after 0 ms');
+  });
+
+  it('hides each proxy of the environment', () => {
+    vi.stubEnv('HTTPS_PROXY', 'http://user:OTHERPASS@other.invalid:3128');
+    expect(mediaErrorMessage(new Error('ERROR: [vimeo] 1: Failed to connect to other.invalid port 3128'))).toBe('ERROR: [vimeo] 1: Failed to connect to <proxy>');
+  });
+
+  it('keeps no path of a link to the host of the proxy', () => {
+    vi.stubEnv('YTDLP_PROXY', 'http://user:PROXYPASS@proxyhost.invalid:1080');
+    expect(mediaErrorMessage(new Error('ERROR: Unsupported URL: http://proxyhost.invalid:1080/a/SECRET?x=SECRET'))).toMatch(/^ERROR: Unsupported URL: (http:\/\/)?<proxy>$/);
+  });
+
+  it.each(['', 'not a url at all', 'http://proxy:1080', 'http://video:1080'])('leaves the words of a message alone with the proxy setting %j', (proxy) => {
+    vi.stubEnv('YTDLP_PROXY', proxy);
+    vi.stubEnv('HTTP_PROXY', ''); vi.stubEnv('HTTPS_PROXY', '');
+    const line = 'ERROR: [youtube] abc: This video: Unable to connect to proxy: Connection refused';
+    expect(mediaErrorMessage(new Error(line))).toBe(line);
+  });
+
+  it.each(['[generic] x '.repeat(20_000), 'a'.repeat(1_000_000), '[generic] ' + 'a: '.repeat(60_000), '[vimeo] ' + 'a@'.repeat(200_000), '[a] '.repeat(50_000), '[a] b[c? '.repeat(20_000)])('cleans a long hostile output in a short time (case %#)', (output) => {
+    vi.stubEnv('YTDLP_PROXY', 'http://user:PROXYPASS@proxyhost.invalid:1080');
+    const start = performance.now();
+    ytDlpFailure(exited(output));
+    expect(performance.now() - start).toBeLessThan(1_000);
+  });
+
+  it('keeps a question mark that is not part of an id', () => {
+    const line = 'ERROR: [youtube] dQw4w9WgXcQ: Is this private? Sign in: see the FAQ';
+    expect(ytDlpFailure(exited(line)).message).toBe(line);
   });
 
   it('names the time limit when the call runs out of time', async () => {
@@ -328,7 +467,7 @@ describe('ytDlpFailure', () => {
   });
 
   it('keeps a long first ERROR line whole and caps the rest of the message', () => {
-    const first = `ERROR: [generic] Unable to download webpage: ${'x'.repeat(900)}`;
+    const first = `ERROR: [vimeo] 1: Unable to download webpage: ${'x'.repeat(900)}`;
     const others = Array.from({ length: 50 }, (_, i) => `ERROR: another failure ${i}`);
 
     expect(ytDlpFailure(exited([first, ...others].join('\n'))).message).toBe(`${first}…`);
