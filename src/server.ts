@@ -116,9 +116,9 @@ app.get('/tasks', (req, res) => {
     });
 });
 
-// Cancel a running or queued task. A child process, an LLM call, a transcription or alignment request,
-// the wait for a diarization or voiceprint and a retry pause stop at once. A download over HTTP, an upload
-// and any other request run to their end, and the task stops at the next checkpoint.
+// Cancel a running or queued task. Child processes, requests, uploads, downloads, waits and retry pauses
+// stop at once. Only an open request to create a Mux asset runs to its end, and the task then deletes
+// the asset: at most 60 seconds for each of the two requests.
 app.post('/tasks/:taskId/cancel', (req, res) => {
     const outcome = taskManager.cancelTask(req.params.taskId);
     if (!outcome) {

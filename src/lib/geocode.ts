@@ -1,4 +1,5 @@
 import { errorMessage } from './errorMessage.js';
+import { isCancellation, outsideTask, waitUntilCancelled, withTimeoutAndCancel } from './taskControl.js';
 
 interface LatLng {
     lat: number;
@@ -35,12 +36,13 @@ export const DEFAULT_COUNTRY = 'GR';
 export async function geocodeLocation(location: string, country: string = DEFAULT_COUNTRY): Promise<LatLng | null> {
     try {
         const params = new URLSearchParams({ address: location, components: `country:${country}`, key: process.env.GOOGLE_API_KEY ?? '' });
-        const response = await fetch(`${GEOCODE_URL}?${params}`, { signal: AbortSignal.timeout(GEOCODE_TIMEOUT_MS) });
-        if (!response.ok) {
+        const data = await withTimeoutAndCancel(GEOCODE_TIMEOUT_MS, async signal => {
+            const response = await fetch(`${GEOCODE_URL}?${params}`, { signal });
+            if (response.ok) return await response.json() as GeocodeResponse;
             console.error(`Geocoding answered HTTP ${response.status}`);
             return null;
-        }
-        const data = await response.json() as GeocodeResponse;
+        });
+        if (!data) return null;
 
         if (data.status === 'OK' && data.results.length > 0) {
             const top = data.results[0];
@@ -56,6 +58,7 @@ export async function geocodeLocation(location: string, country: string = DEFAUL
 
         return null;
     } catch (error) {
+        if (isCancellation(error)) throw error;
         // The request URL carries the API key, so log the reason only.
         console.error(`Error geocoding location: ${errorMessage(error)}`);
         return null;
@@ -69,7 +72,8 @@ function regionPoint(regionName: string, country: string): Promise<LatLng | null
     const key = `${regionName}|${country}`;
     let point = regionPoints.get(key);
     if (!point) {
-        point = geocodeLocation(regionName, country);
+        // Every task that asks for this region shares the answer
+        point = outsideTask(() => geocodeLocation(regionName, country));
         regionPoints.set(key, point);
         // A failed lookup is not an answer: the next subject asks again.
         void point.then(found => { if (!found) regionPoints.delete(key); });
@@ -90,7 +94,7 @@ function regionPoint(regionName: string, country: string): Promise<LatLng | null
 export async function geocodeInRegion(place: string, regionName: string, country: string = DEFAULT_COUNTRY): Promise<LatLng | null> {
     const point = await geocodeLocation(`${place}, ${regionName}`, country);
     if (!point) return null;
-    const fallback = await regionPoint(regionName, country);
+    const fallback = await waitUntilCancelled(regionPoint(regionName, country));
     if (fallback && fallback.lat === point.lat && fallback.lng === point.lng) {
         console.warn(`Geocode fell back to the region for "${place}, ${regionName}" (country:${country}) — discarding`);
         return null;

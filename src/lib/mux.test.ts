@@ -10,6 +10,7 @@ const { savedTokenId, savedTokenSecret } = vi.hoisted(() => {
 });
 
 import { createMuxAsset, deleteMuxAsset } from "./mux.js";
+import { newTaskControl, runWithTaskControl } from "./taskControl.js";
 
 function createResponse(ok: boolean, body: unknown, status?: number): Response {
     return {
@@ -119,5 +120,41 @@ describe("deleteMuxAsset", () => {
 
         await expect(deleteMuxAsset("asset-123"))
             .rejects.toThrow("Mux asset deletion failed (HTTP 404): Not Found");
+    });
+});
+
+describe("a cancelled task", () => {
+    beforeEach(() => {
+        vi.stubEnv("MUX_TOKEN_ID", "test-token-id");
+        vi.stubEnv("MUX_TOKEN_SECRET", "test-token-secret");
+    });
+    afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
+
+    it("creates no asset", async () => {
+        const fetchSpy = vi.fn();
+        vi.stubGlobal("fetch", fetchSpy);
+        const control = newTaskControl("t");
+        control.cancel.abort();
+        await expect(runWithTaskControl(control, () => createMuxAsset("https://x/v.mp4"))).rejects.toMatchObject({ name: "TaskCancelledError" });
+        expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    it("waits for the answer to an open request, then deletes the asset and ends with the cancel", async () => {
+        let answer!: (response: Response) => void;
+        const fetchSpy = vi.fn((_url: string, init: RequestInit) => init.method === "POST"
+            ? new Promise<Response>(resolve => { answer = resolve; })
+            : Promise.resolve(createResponse(true, "", 204)));
+        vi.stubGlobal("fetch", fetchSpy);
+        const control = newTaskControl("t");
+        const created = runWithTaskControl(control, () => createMuxAsset("https://x/v.mp4"));
+        control.cancel.abort();
+        expect(fetchSpy.mock.calls[0][1].signal!.aborted).toBe(false);
+        answer(createResponse(true, MUX_ASSET));
+        await expect(created).rejects.toMatchObject({ name: "TaskCancelledError" });
+        expect(fetchSpy).toHaveBeenCalledTimes(2);
+        const [url, init] = fetchSpy.mock.calls[1];
+        expect(url).toBe("https://api.mux.com/video/v1/assets/asset-123");
+        expect(init.method).toBe("DELETE");
+        expect(init.signal!.aborted).toBe(false);
     });
 });

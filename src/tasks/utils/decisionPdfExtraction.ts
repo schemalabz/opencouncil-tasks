@@ -75,7 +75,7 @@ async function downloadWithRetries(source: string, host: string): Promise<Buffer
 
         let response: Response;
         try {
-            response = await fetch(source);
+            response = await fetch(source, { signal: getTaskControl()?.cancel.signal });
             // The connection can also break in the middle of the body.
             if (response.ok) {
                 const buffer = Buffer.from(await response.arrayBuffer());
@@ -83,6 +83,7 @@ async function downloadWithRetries(source: string, host: string): Promise<Buffer
                 return buffer;
             }
         } catch (error) {
+            throwIfCancelled();
             networkFailures++;
             if (networkFailures >= MAX_NETWORK_FAILURES || tries >= MAX_DOWNLOAD_TRIES || waitedMs >= MAX_DOWNLOAD_WAIT_MS) {
                 throw failure(errorMessage(error), '', error);

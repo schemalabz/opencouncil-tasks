@@ -9,6 +9,7 @@ import { Task } from './pipeline.js';
 import mime from 'mime/lite';
 import { isPathStyleStorage } from '../utils.js';
 import { spacesKeyForUrl, spacesUrlForKey } from './utils/spacesUrl.js';
+import { getTaskControl, isCancellation, throwIfCancelled } from '../lib/taskControl.js';
 dotenv.config();
 
 export interface UploadFilesArgs {
@@ -84,13 +85,36 @@ export function isMissingObjectError(error: unknown): boolean {
     return code === 'NotFound' || code === 'NoSuchKey' || statusCode === 404;
 }
 
+/**
+ * Sends a request to the storage, and aborts it when the current task is cancelled. In a few
+ * short windows the object of an aborted upload is still written: when all its bytes have
+ * arrived and only the answer is missing, while the storage joins the parts of a large file,
+ * and in the pause before the client sends a small file again after a broken connection. The
+ * client offers no way to stop those. The object is then whole.
+ */
+async function sendUntilCancelled<T>(request: { promise(): Promise<T>; abort(): void }): Promise<T> {
+    throwIfCancelled();
+    const cancelSignal = getTaskControl()?.cancel.signal;
+    const onCancel = () => request.abort();
+    cancelSignal?.addEventListener('abort', onCancel, { once: true });
+    try {
+        return await request.promise();
+    } catch (error) {
+        throwIfCancelled();
+        throw error;
+    } finally {
+        cancelSignal?.removeEventListener('abort', onCancel);
+    }
+}
+
 async function headExistingObject(client: aws.S3, bucket: string, key: string): Promise<ExistingObject | null> {
     try {
-        const head = await client.headObject({ Bucket: bucket, Key: key }).promise();
+        const head = await sendUntilCancelled(client.headObject({ Bucket: bucket, Key: key }));
         // A missing ContentLength must never compare equal to a real file size.
         return { contentLength: head.ContentLength ?? -1 };
     } catch (error) {
         if (isMissingObjectError(error)) return null;
+        if (isCancellation(error)) throw error;
         console.error(`Error checking file existence for ${path.basename(key)}:`, error);
         throw error;
     }
@@ -101,15 +125,22 @@ export async function putPublicFile(client: aws.S3, bucket: string, key: string,
     if (!contentType) {
         throw new Error(`Content type for file ${localFile} not found`);
     }
-    await client
-        .upload({
+    // Before the file is opened: with a cancel, nothing would listen to a failure of the stream, and
+    // the cleanup of the task can delete the file first. That would end the server.
+    throwIfCancelled();
+    const body = fs.createReadStream(localFile);
+    try {
+        await sendUntilCancelled(client.upload({
             Bucket: bucket,
             Key: key,
-            Body: fs.createReadStream(localFile),
+            Body: body,
             ContentType: contentType,
             ACL: "public-read",
-        })
-        .promise();
+        }));
+    } finally {
+        // An aborted upload leaves the file open
+        body.destroy();
+    }
 }
 
 /**
@@ -169,6 +200,7 @@ export const uploadToSpaces: Task<UploadFilesArgs, string[]> = async ({ files, s
             console.log(`Uploaded file ${fileName}`);
             onProgress("uploading", ((i + 1) / filesToUpload.length) * 100);
         } catch (error) {
+            if (isCancellation(error)) throw error;
             console.error(`Error uploading file ${fileName}:`, error);
             throw error;
         }

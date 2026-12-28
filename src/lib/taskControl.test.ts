@@ -135,3 +135,39 @@ describe('withTimeoutAndCancel', () => {
         expect(getEventListeners(control.cancel.signal, 'abort')).toHaveLength(0);
     });
 });
+
+describe('waitUntilCancelled', () => {
+    it('takes the later failure of the work when the task is already cancelled', async () => {
+        const { newTaskControl, runWithTaskControl, waitUntilCancelled } = await import('./taskControl.js');
+        const unhandled: unknown[] = [];
+        const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+        process.on('unhandledRejection', onUnhandled);
+        try {
+            const control = newTaskControl('t');
+            control.cancel.abort();
+            const work = () => new Promise<never>((_, reject) => { setTimeout(() => reject(new Error('late')), 20); });
+            await expect(runWithTaskControl(control, () => waitUntilCancelled(work()))).rejects.toMatchObject({ name: 'TaskCancelledError' });
+            await new Promise(resolve => setTimeout(resolve, 60));
+            expect(unhandled).toEqual([]);
+        } finally {
+            process.off('unhandledRejection', onUnhandled);
+        }
+    });
+
+    it('ends the wait of the cancelled task and not the shared work, and leaves no listener', async () => {
+        const { newTaskControl, runWithTaskControl, waitUntilCancelled } = await import('./taskControl.js');
+        let finish!: (value: string) => void;
+        const shared = new Promise<string>(resolve => { finish = resolve; });
+        const [cancelled, other] = [newTaskControl('a'), newTaskControl('b')];
+
+        const first = runWithTaskControl(cancelled, () => waitUntilCancelled(shared));
+        const second = runWithTaskControl(other, () => waitUntilCancelled(shared));
+        cancelled.cancel.abort();
+
+        await expect(first).rejects.toMatchObject({ name: 'TaskCancelledError' });
+        finish('done');
+        await expect(second).resolves.toBe('done');
+        await expect(waitUntilCancelled(shared)).resolves.toBe('done');
+        for (const control of [cancelled, other]) expect(getEventListeners(control.cancel.signal, 'abort')).toEqual([]);
+    });
+});

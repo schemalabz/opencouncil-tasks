@@ -57,8 +57,8 @@ export async function enrichSubjectData(
     // Step 1: Geocode location if provided
     let location: Subject['location'] = null;
     if (input.locationText) {
-        // geocodeLocation never throws — it logs and returns null — so this
-        // needs no try/catch. A null here just means the subject has no pin.
+        // geocodeLocation throws only on a cancel — else it logs and returns null —
+        // so this needs no try/catch. A null here just means the subject has no pin.
         const locationLatLng = isRegion(config.authorityType)
             ? await geocodeInRegion(input.locationText, config.cityName, config.country)
             : await geocodeLocation(input.locationText + ", " + config.cityName, config.country);

@@ -87,7 +87,7 @@ afterEach(() => {
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
-    for (const name of ['pid', 'grandchild']) {
+    for (const name of ['pid', 'grandchild', 'update']) {
         for (const pid of pids(name)) if (isAlive(pid)) process.kill(pid, 'SIGKILL');
     }
     fs.rmSync(dir, { recursive: true, force: true });
@@ -177,6 +177,39 @@ console.log(JSON.stringify({ message: error.message, code: error.code, timers, l
 });
 
 describe('the yt-dlp update check', () => {
+    it('goes on when the task that started it is cancelled, and still holds back the next task, whose cancel ends its wait', async () => {
+        vi.stubEnv('YTDLP_AUTO_UPDATE', 'true');
+        vi.stubEnv('YTDLP_BIN_PATH', writeBinary('yt-dlp', `
+if (process.argv.includes('-O')) {
+  ${recordPid('lookup')}
+  process.stdout.write(JSON.stringify({ extractor_key: 'Youtube', id: 'dQw4w9WgXcQ', duration: 60 }) + '\\n');
+  process.exit(0);
+}
+${recordPid('update')} ${HANG}`));
+        const { downloadMedia } = await import('../tasks/downloadYTV.js');
+
+        const took = await cancelWhen(downloadMedia, 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', () => pids('update').length === 1);
+
+        expect(took).toBeLessThan(500);
+        expect(isAlive(pids('update')[0])).toBe(true);
+        expect(pids('lookup')).toHaveLength(1);
+
+        const { TaskManager } = await load();
+        const manager = new TaskManager(1);
+        const { taskId, completion } = manager.runTaskWithCallback(downloadMedia, 'https://www.youtube.com/watch?v=aaaaaaaaaaa', 'http://cb', 'test');
+        // Long enough for the lookup of a task that nothing holds back
+        await new Promise(resolve => setTimeout(resolve, 1_000));
+        const lookups = pids('lookup').length;
+        manager.cancelTask(taskId);
+        const ended = await Promise.race([completion.then(() => true), new Promise<false>(resolve => { setTimeout(resolve, 500, false); })]);
+
+        expect(lookups).toBe(1);
+        expect(ended).toBe(true);
+        expect(callbacks.at(-1)).toMatchObject({ status: 'cancelled' });
+        expect(pids('update')).toHaveLength(1);
+        expect(isAlive(pids('update')[0])).toBe(true);
+    }, 20_000);
+
     it('lets the download go on when no file descriptor is free for the check', () => {
         vi.stubEnv('YTDLP_AUTO_UPDATE', 'true');
         vi.stubEnv('LIVESTREAM_DOWNLOAD_MAX_WAIT_MS', '1');

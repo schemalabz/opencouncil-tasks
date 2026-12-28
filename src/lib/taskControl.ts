@@ -35,7 +35,7 @@ export type TaskControl = {
     llmMode: LlmMode;
 };
 
-const storage = new AsyncLocalStorage<TaskControl>();
+const storage = new AsyncLocalStorage<TaskControl | undefined>();
 
 export function newTaskControl(taskId: string): TaskControl {
     const cancel = new AbortController();
@@ -113,4 +113,31 @@ export async function withTimeoutAndCancel<T>(timeoutMs: number, request: (signa
         clearTimeout(timer);
         cancelSignal?.removeEventListener('abort', onCancel);
     }
+}
+
+/**
+ * Waits for work that other tasks can share, or that has a time limit of its own. A cancel
+ * of the current task ends the wait at once, with TaskCancelledError, and not the work.
+ */
+export async function waitUntilCancelled<T>(work: Promise<T>): Promise<T> {
+    // The work has started, so its failure must have a listener, also when nobody waits for it
+    work.catch(() => { });
+    throwIfCancelled();
+    const cancelSignal = getTaskControl()?.cancel.signal;
+    if (!cancelSignal) return work;
+    let onCancel!: () => void;
+    const cancelled = new Promise<never>((_, reject) => {
+        onCancel = () => reject(new TaskCancelledError('Task cancelled during a wait'));
+        cancelSignal.addEventListener('abort', onCancel, { once: true });
+    });
+    try {
+        return await Promise.race([work, cancelled]);
+    } finally {
+        cancelSignal.removeEventListener('abort', onCancel);
+    }
+}
+
+/** Runs work that outlives the current task because other tasks share it: a cancel of this task does not reach it. */
+export function outsideTask<R>(fn: () => R): R {
+    return storage.run(undefined, fn);
 }
