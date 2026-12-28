@@ -630,16 +630,14 @@ export const getFileParts = async (
     try {
         await runFfmpeg(args);
     } catch (err) {
-        if (isCancellation(err)) {
-            // Nothing to debug: the user stopped it
-            for (const file of [filterScriptPath, outputFilePath]) {
-                try { fs.rmSync(file, { force: true }); }
-                catch (e) { console.warn("Failed to clean up temporary files:", e); }
-            }
-            throw err;
+        const leftovers = [outputFilePath];
+        // After a failure the filter script stays for debugging; after a cancel there is nothing to debug
+        if (isCancellation(err)) leftovers.push(filterScriptPath);
+        else console.error(`🔍 Filter script preserved for debugging: ${filterScriptPath}`);
+        for (const file of leftovers) {
+            try { fs.rmSync(file, { force: true }); }
+            catch (e) { console.warn("Failed to clean up temporary files:", e); }
         }
-        // Keep filter script file on failure for debugging
-        console.error(`🔍 Filter script preserved for debugging: ${filterScriptPath}`);
         throw err;
     }
 

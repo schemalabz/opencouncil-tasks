@@ -557,6 +557,12 @@ describe('with stand-in ffmpeg and ffprobe binaries', () => {
       expect(fs.readdirSync(dataDir)).toEqual([path.basename(cached)]);
     });
 
+    it('leaves no partial clip when ffmpeg fails, and keeps the filter script for debugging', async () => {
+      vi.stubEnv('FFMPEG_BIN_PATH', await writeBinary('ffmpeg', `require('fs').writeFileSync(process.argv.at(-1), 'half a clip'); process.exit(1);`));
+      await expect(split()).rejects.toMatchObject({ name: 'ChildProcessError', code: 1 });
+      expect(fs.readdirSync(dataDir).filter(file => file !== path.basename(cached))).toEqual([expect.stringMatching(/-filter\.txt$/)]);
+    });
+
     it('leaves only the cached input after the upload', async () => {
       await expect(split()).resolves.toMatchObject({ duration: 3 });
       expect(fs.readdirSync(dataDir)).toEqual([path.basename(cached)]);
