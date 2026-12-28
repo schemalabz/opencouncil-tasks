@@ -778,6 +778,7 @@ export async function aiChat<T>({ model, systemPrompt, userPrompt, prefillSystem
             record = { ...record, finishedAt: new Date().toISOString(), error: { class: err instanceof Error ? err.name : 'Error', message: err instanceof Error ? err.message : String(err) } };
             emitCall(record, { blobs });
         }
+        if (isCancellation(err)) throw err;
         console.error(`Error in aiChat: ${err}`);
         // Log full error details for stream terminations to aid reproduction
         // (see https://github.com/anthropics/anthropic-sdk-typescript/issues/774)

@@ -4,6 +4,7 @@ import { geocodeInRegion, geocodeLocation } from './geocode.js';
 import { getSubjectContextWithClaude } from './claudeSearch.js';
 import { defaultAdministrativeBodyName } from './language.js';
 import { ResultWithUsage, NO_USAGE_STATS, type UsageStats } from './ai.js';
+import { isCancellation } from './taskControl.js';
 
 /**
  * Input shape for subject enrichment, compatible with both ExtractedSubject and SubjectInProgress
@@ -89,6 +90,7 @@ export async function enrichSubjectData(
         context = contextResult.result;
         usageStats = { usage: contextResult.usage, resolvedModel: contextResult.resolvedModel, batchMode: contextResult.batchMode };
     } catch (error) {
+        if (isCancellation(error)) throw error;
         console.error("Error fetching subject context:", error);
         context = { text: "", citationUrls: [] };
     }

@@ -148,6 +148,10 @@ export const summarize: Task<SummarizeRequest, SummarizeResult> = async (request
         request.cityLanguage
     ));
 
+    // The enrichment can end the task first. Then nobody awaits the descriptions, and their failure
+    // would end the server.
+    descriptionsDone.catch(() => { });
+
     // Phase 3: Enrichment (geocode, context, final summary, importance)
     console.log('');
     console.log('🔍 PHASE 3: Enrichment (geocoding, context, summaries)');

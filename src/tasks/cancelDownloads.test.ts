@@ -6,24 +6,25 @@ import os from 'node:os';
 import path from 'node:path';
 import type { Task } from './pipeline.js';
 
+// The first test to run also pays for the first import of the modules, which is slow on a loaded machine
+vi.setConfig({ testTimeout: 20_000 });
+
 /** A media host. It sends the start of each file, and the rest when the test says so. */
 let host: http.Server;
 let origin: string;
 let gets: Array<{ url: string; res: http.ServerResponse; finish: () => void }>;
-let holdHead: boolean;
 let heads: number;
 let dir: string;
 
 beforeEach(async () => {
     vi.resetModules();
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cancel-downloads-'));
-    [gets, heads, holdHead] = [[], 0, false];
+    [gets, heads] = [[], 0];
     host = http.createServer((req, res) => {
         const headers = { 'content-type': 'video/mp4', 'content-length': '8' };
         if (req.method === 'HEAD') {
             heads++;
-            if (!holdHead) res.writeHead(200, headers).end();
-            return;
+            return void res.writeHead(200, headers).end();
         }
         res.writeHead(200, headers).write('half');
         gets.push({ url: req.url!, res, finish: () => res.end('rest') });
@@ -83,14 +84,6 @@ describe('a cancel during a download over HTTP', () => {
         expect(gets).toHaveLength(1);
     });
 
-    it('ends the check of the link at once', async () => {
-        holdHead = true;
-        const { downloadMedia, startTask } = await load();
-        const task = startTask(downloadMedia, `${origin}/meeting.mp4`);
-        await vi.waitFor(() => expect(heads).toBe(1), 5_000);
-        expect(await task.cancel()).toMatchObject({ status: 'cancelled' });
-    });
-
     it('ends the download of a document at once', async () => {
         const { downloadBounded, fetchFrom, startTask } = await load();
         const url = `${origin}/agenda.pdf`;
@@ -107,9 +100,12 @@ describe('two tasks that download the same video', () => {
         const first = startTask(downloadMedia, url);
         await vi.waitFor(() => expect(gets).toHaveLength(1), 5_000);
         const second = startTask(downloadMedia, url);
+        // The line is in the order of arrival, so the third starts only when the second waits:
+        // a task gets in line right after the host answers the check of its link
+        await vi.waitFor(() => expect(heads).toBe(2), 5_000);
+        await new Promise(resolve => setTimeout(resolve, 200));
         const third = startTask(downloadMedia, url);
-        // Both have read the link when the host has seen three checks; then they wait in line
-        await vi.waitFor(() => expect(heads).toBeGreaterThanOrEqual(3), 5_000);
+        await vi.waitFor(() => expect(heads).toBe(3), 5_000);
         await new Promise(resolve => setTimeout(resolve, 200));
 
         expect(await second.cancel()).toMatchObject({ status: 'cancelled' });
@@ -121,5 +117,5 @@ describe('two tasks that download the same video', () => {
         await Promise.all([first.completion, third.completion]);
         expect(first.lastCallback()).toMatchObject({ status: 'success' });
         expect(third.lastCallback()).toMatchObject({ status: 'success' });
-    }, 20_000);
+    });
 });

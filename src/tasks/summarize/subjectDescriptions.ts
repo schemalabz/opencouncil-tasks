@@ -1,6 +1,6 @@
 import { CityLanguage, DiscussionStatus, RosterPerson } from "../../types.js";
 import { aiChat, addUsage, NO_USAGE, type UsageStats } from "../../lib/ai.js";
-import { batchFirstEnabled } from "../../lib/taskControl.js";
+import { batchFirstEnabled, isCancellation } from "../../lib/taskControl.js";
 import { getSubjectDescriptionSystemPrompt } from "./prompts.js";
 import { extractAndGroupUtterances, formatDiscussion } from "./speakerContributions.js";
 import { CompressedTranscript, ExtractedUtterances, SubjectInProgress, UtteranceStatus } from "./types.js";
@@ -188,6 +188,7 @@ export async function writeSubjectDescriptions(
             resolvedModel ??= result.resolvedModel;
             batchMode ??= result.batchMode;
         } catch (error) {
+            if (isCancellation(error)) throw error;
             console.error(`   ⚠️  Description for "${subject.name}" not written, keeping the Phase 1 text:`, error instanceof Error ? error.message : error);
         }
     }));

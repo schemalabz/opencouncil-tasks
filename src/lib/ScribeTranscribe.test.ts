@@ -404,6 +404,7 @@ describe("a cancelled transcription", () => {
         await settle();
         expect(api.seen).toHaveLength(SCRIBE_LIMIT);
         expect(logs.join("\n")).not.toContain("retrying");
+        expect(logs.join("\n")).not.toContain("FAILED");
     });
 
     it("ends the task at once while the body of an answer arrives", async () => {

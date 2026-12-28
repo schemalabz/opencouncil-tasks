@@ -242,6 +242,8 @@ export async function downloadUntilComplete(
                         console.log(`[download-complete] ${shownUrl}: still ${lastLiveStatus ?? 'downloading'} at ${elapsedMin()}min — ${formatBytes(bytes)} downloaded`);
                     }
                 } catch (err) {
+                    // Nothing awaits the sample, so it must not rethrow the cancel
+                    if (isCancellation(err)) return;
                     console.warn(`[download-complete] ${shownUrl}: live_status check failed at ${elapsedMin()}min (${(err as Error).message}) — ${formatBytes(bytes)} downloaded`);
                     // The samples feed the log and a fresher M: not worth more requests from a
                     // flagged address. A stale M can only cost an extra retry.

@@ -10,7 +10,7 @@ import { sameDecisionNumber } from './decisionNumberCompare.js';
 import type { DecisionWarning } from './decisionValidation.js';
 import { assertFetchableUrl } from '../../lib/fetchableUrl.js';
 import { errorMessage } from '../../lib/errorMessage.js';
-import { abortableSleep, getTaskControl, throwIfCancelled } from '../../lib/taskControl.js';
+import { abortableSleep, getTaskControl, isCancellation, throwIfCancelled } from '../../lib/taskControl.js';
 
 // --- PDF download ---
 
@@ -1206,6 +1206,7 @@ async function extractUncached(pdfUrl: string, mayorName: string | undefined, hi
                         PARTIAL_READ_OUTPUT_SCHEMA,
                     );
                 } catch (error) {
+                    if (isCancellation(error)) throw error;
                     // As for the closing read: the front read stands, and is not cached.
                     const msg = error instanceof Error ? error.message : String(error);
                     console.warn(`  Continuation read failed, keeping the front read: ${msg}`);
@@ -1235,6 +1236,7 @@ async function extractUncached(pdfUrl: string, mayorName: string | undefined, hi
                     'decision-extraction:closing',
                 );
             } catch (error) {
+                if (isCancellation(error)) throw error;
                 // The front read stands on its own. It is not cached, so the
                 // next read tries the closing pages again.
                 const msg = error instanceof Error ? error.message : String(error);

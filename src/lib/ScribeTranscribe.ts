@@ -269,7 +269,7 @@ export class ScribeTranscriber {
                 try {
                     request.resolve(await this.transcribeSegment(request.audioUrl, request.label, request.languageCode));
                 } catch (error) {
-                    console.log(`[Scribe] ${request.label}: FAILED: ${errorMessage(error)}`);
+                    if (!isCancellation(error)) console.log(`[Scribe] ${request.label}: FAILED: ${errorMessage(error)}`);
                     request.reject(error as Error);
                 }
             });

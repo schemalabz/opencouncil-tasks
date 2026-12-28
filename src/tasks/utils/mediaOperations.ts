@@ -183,6 +183,7 @@ export async function getVideoResolution(videoPath: string): Promise<{width: num
         return { width, height };
         
     } catch (error) {
+        if (isCancellation(error)) throw error;
         console.error(`❌ Failed to get video resolution for ${videoPath}:`, error);
         throw new Error(`Failed to get video resolution: ${error instanceof Error ? error.message : String(error)}`);
     }
