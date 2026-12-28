@@ -1,0 +1,251 @@
+{
+  "id": "decisions.extraction/Ψ06Ρ46ΜΓ2Α-ΠΤΓ",
+  "suite": "decisions.extraction",
+  "split": "holdout",
+  "input": {
+    "ada": "Ψ06Ρ46ΜΓ2Α-ΠΤΓ",
+    "pdfUrl": "https://diavgeia.gov.gr/doc/Ψ06Ρ46ΜΓ2Α-ΠΤΓ",
+    "city": "central-corfu",
+    "body": "Δημοτικό Συμβούλιο",
+    "meta": {
+      "pages": 5,
+      "alsoInReadingFixture": false,
+      "selectedBecause": [
+        "rollCallLayout=present_and_absent",
+        "arrival=yes",
+        "departure=yes",
+        "changeAnchor=agenda_item",
+        "arrivalAndDepartureAtSameItem",
+        "namedVoters=dissenters_only"
+      ],
+      "namedEdgeCase": "One member arrives and leaves during the same item: «Ο κ. Παναγιώτης Βαρούχας συνδέθηκε κατά τη συζήτηση του 3ου θέματος» under the arrivals, «ο κ. Παναγιώτης Βαρούχας αποσυνδέθηκε κατά τη συζήτηση του 3ου θέματος» under Αποχωρήσεις. Both are facts and the reader must return both: opencouncil derives from the pair that the member is out of the items after it. The page names that member in neither list of the roll call. Αναστάσιος Κασίμης has one arrival, in the item before the agenda; «κατά τη συζήτηση του 3ου θέματος προσήλθε στην αίθουσα» is a move from the video call to the room.",
+      "needsReview": false
+    }
+  },
+  "replay": null,
+  "expect": {
+    "attendanceChanges": {
+      "value": {
+        "stated": true,
+        "anchoredBy": "agenda_item",
+        "asExtracted": [
+          {
+            "name": "Παντελής Γιαννούλης",
+            "type": "arrival",
+            "agendaItem": null,
+            "timing": null,
+            "rawText": "Ο κ. Παντελής Γιαννούλης προσήλθε κατά τη συζήτηση του προ θέματος της ημερησίας διατάξεως"
+          },
+          {
+            "name": "Αχιλλέας Μάζης",
+            "type": "arrival",
+            "agendaItem": null,
+            "timing": null,
+            "rawText": "ο κ. Αχιλλέας Μάζης προσήλθε κατά τη συζήτηση του προ ημερησίας διατάξεως θέματος"
+          },
+          {
+            "name": "Αναστάσιος Αργυρός",
+            "type": "arrival",
+            "agendaItem": null,
+            "timing": null,
+            "rawText": "ο κ. Αναστάσιος Αργυρός προσήλθε κατά τη συζήτηση του προ ημερησίας διατάξεως θέματος"
+          },
+          {
+            "name": "Αναστάσιος Κασίμης",
+            "type": "arrival",
+            "agendaItem": null,
+            "timing": null,
+            "rawText": "o κ. Αναστάσιος Κασίμης (συνδέθηκε στο προ ημερησίας διατάξεως θέματος και κατά τη συζήτηση του 3ου θέματος προσήλθε στην αίθουσα)"
+          },
+          {
+            "name": "Παναγιώτης Βαρούχας",
+            "type": "arrival",
+            "agendaItem": {
+              "agendaItemIndex": 3,
+              "nonAgendaReason": null
+            },
+            "timing": "during",
+            "rawText": "Ο κ. Παναγιώτης Βαρούχας συνδέθηκε κατά τη συζήτηση του 3ου θέματος της ημερησίας διατάξεως"
+          },
+          {
+            "name": "Ιωάννης Σερεμέτης",
+            "type": "departure",
+            "agendaItem": {
+              "agendaItemIndex": 3,
+              "nonAgendaReason": null
+            },
+            "timing": "during",
+            "rawText": "Ο κ. Ιωάννης Σερεμέτης αποσυνδέθηκε κατά τη συζήτηση του 3ου θέματος"
+          },
+          {
+            "name": "Παναγιώτης Βαρούχας",
+            "type": "departure",
+            "agendaItem": {
+              "agendaItemIndex": 3,
+              "nonAgendaReason": null
+            },
+            "timing": "during",
+            "rawText": "ο κ. Παναγιώτης Βαρούχας αποσυνδέθηκε κατά τη συζήτηση του 3ου θέματος"
+          },
+          {
+            "name": "Νικόλαος Καλόγερος",
+            "type": "departure",
+            "agendaItem": {
+              "agendaItemIndex": 5,
+              "nonAgendaReason": null
+            },
+            "timing": "after",
+            "rawText": "ο κ. Νικόλαος Καλόγερος μετά την ψήφιση του 5ου θέματος"
+          },
+          {
+            "name": "Μαρία Ζερβού",
+            "type": "departure",
+            "agendaItem": {
+              "agendaItemIndex": 5,
+              "nonAgendaReason": null
+            },
+            "timing": "after",
+            "rawText": "η κα Μαρία Ζερβού μετά την ψήφιση του 5ου θέματος"
+          }
+        ],
+        "verified": "adjudicated",
+        "evidence": {
+          "quote": "Ο κ. Ιωάννης Σερεμέτης αποσυνδέθηκε κατά τη συζήτηση του 3ου θέματος, ο κ. Παναγιώτης Βαρούχας αποσυνδέθηκε κατά τη συζήτηση του 3ου θέματος, ο κ. Νικόλαος Καλόγερος μετά την ψήφιση του 5ου θέματος, η κα Μαρία Ζερβού μετά την ψήφιση του 5ου θέματος",
+          "ada": "Ψ06Ρ46ΜΓ2Α-ΠΤΓ",
+          "page": 2,
+          "adjudicatedAt": "2026-12-28T00:00:00Z"
+        }
+      },
+      "tier": "adjudicated",
+      "by": "claude",
+      "at": "2026-12-28",
+      "source": "page text of the Diavgeia PDF"
+    },
+    "mayor": {
+      "value": {
+        "present": true,
+        "verified": "adjudicated",
+        "evidence": {
+          "quote": "Ο Δήμαρχος κ. Στέφανος Πενηντάρχου Πουλημένος προσκλήθηκε στη Συνεδρίαση και παραβρέθηκε.",
+          "ada": "Ψ06Ρ46ΜΓ2Α-ΠΤΓ",
+          "page": 3,
+          "adjudicatedAt": "2026-12-28T00:00:00Z"
+        }
+      },
+      "tier": "adjudicated",
+      "by": "claude",
+      "at": "2026-12-28",
+      "source": "page text of the Diavgeia PDF"
+    },
+    "rollCall": {
+      "value": {
+        "layout": "present_and_absent",
+        "headingsAsPrinted": [
+          "δήλωσαν παρόντες",
+          "Απόντες"
+        ],
+        "statedBodySize": 39,
+        "presentMembers": [
+          "Αλαμάνος Ξενοφών",
+          "Χαραλάμπους Μυρσίνη",
+          "Ανυφαντής Γεράσιμος – Σπυρίδων",
+          "Τσιμπούλη Θεοφανή",
+          "Βραδής Νικόλαος",
+          "Θεοτόκης Παναγιώτης",
+          "Σκούρτης Χρήστος – Ηρακλής",
+          "Νεράντζης Σπυρίδων",
+          "Καρδόνας Ανδρέας",
+          "Βλάσσης Θωμάς",
+          "Χαλικιόπουλος Σπυρίδων",
+          "Πουλημένος Ευθύμιος",
+          "Φαϊτά Μιχαέλα - Μαρία",
+          "Πουλημένος Σπυρίδων",
+          "Χονδρογιάννης Μιχαήλ",
+          "Κότσης Χριστόδουλος",
+          "Αργυρός Σπυρίδων",
+          "Καλόγερος Νικόλαος",
+          "Σερεμέτης Ιωάννης",
+          "Γιώτης Θεοχάρης",
+          "Ζερβού Μαρία",
+          "Κόντης Κωνσταντίνος",
+          "Μεταλληνός Παναγιώτης",
+          "Καρύδης Γεώργιος"
+        ],
+        "absentMembers": [
+          "Αδαμάντιος Στογιάννος",
+          "Κωνσταντίνος Βουσολίνος",
+          "Σταμάτιος Μάλλιος",
+          "Μερόπη – Σπυριδούλα Υδραίου",
+          "Δημήτριος Γ. Μεταλληνός",
+          "Γεώργιος – Ηλίας Παντελιός",
+          "Χρυσούλα Τόμπρου – Γκίνη",
+          "Ευάγγελος Ραράκος",
+          "Ιωάννης Μπορμπότης",
+          "Ευτυχία Γραμμένου"
+        ],
+        "verified": "adjudicated",
+        "evidence": {
+          "quote": "σε σύνολο τριάντα εννέα (39) Δημοτικών Συμβούλων, κατά την εκφώνηση των ονομάτων δήλωσαν παρόντες είκοσι τέσσερις (24) Δημοτικοί Σύμβουλοι",
+          "ada": "Ψ06Ρ46ΜΓ2Α-ΠΤΓ",
+          "page": 1,
+          "adjudicatedAt": "2026-12-28T00:00:00Z"
+        }
+      },
+      "tier": "adjudicated",
+      "by": "claude",
+      "at": "2026-12-28",
+      "source": "page text of the Diavgeia PDF"
+    },
+    "subject": {
+      "value": {
+        "agendaItemNumber": 26,
+        "isOutOfAgenda": false,
+        "verified": "adjudicated",
+        "evidence": {
+          "quote": "26ο θέμα της ημερησίας διατάξεως (αρίθμηση 26-263)",
+          "ada": "Ψ06Ρ46ΜΓ2Α-ΠΤΓ",
+          "page": 3,
+          "adjudicatedAt": "2026-12-28T00:00:00Z"
+        }
+      },
+      "tier": "adjudicated",
+      "by": "claude",
+      "at": "2026-12-28",
+      "source": "page text of the Diavgeia PDF"
+    },
+    "votes": {
+      "value": {
+        "phraseAsPrinted": "Αποφάσισε κατά Πλειοψηφία",
+        "carriesTally": false,
+        "namedVoters": "dissenters_only",
+        "declarationsRecorded": false,
+        "perLineVote": false,
+        "asExtracted": [
+          {
+            "name": "Χαραλάμπους Μυρσίνη",
+            "vote": "AGAINST"
+          }
+        ],
+        "verified": "adjudicated",
+        "evidence": {
+          "quote": "την αρνητική ψήφο της Δημοτικής Συμβούλου της Παρατάξεως «Λαϊκή Συσπείρωση Κεντρικής Κέρκυρας και Διαποντίων Νήσων» κας Μυρσίνης Χαραλάμπους",
+          "ada": "Ψ06Ρ46ΜΓ2Α-ΠΤΓ",
+          "page": 5,
+          "adjudicatedAt": "2026-12-28T00:00:00Z"
+        }
+      },
+      "tier": "adjudicated",
+      "by": "claude",
+      "at": "2026-12-28",
+      "source": "page text of the Diavgeia PDF"
+    }
+  },
+  "cluster": "central-corfu/Δημοτικό Συμβούλιο",
+  "tags": [
+    "central-corfu",
+    "rollCallLayout=present_and_absent",
+    "changeAnchor=agenda_item",
+    "arrivalAndDepartureAtSameItem",
+    "namedVoters=dissenters_only"
+  ]
+}

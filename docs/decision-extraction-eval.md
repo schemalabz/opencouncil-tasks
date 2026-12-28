@@ -27,7 +27,7 @@ npx tsx src/cli.ts eval run decisions.extraction --variant production --split de
 
 ## What the cases contain
 
-164 documents across all 31 administrative bodies of the 12 supported municipalities, chosen for mechanism coverage rather than inherited from the reading fixture: every roll-call layout, every way an attendance change is anchored, substitutions, declarations, per-line votes, corrected reposts. Each document records why it was selected. `fixtures/extraction-edge-cases.json` names the ones that drove a conclusion. Thira ΔΣ is not one of the 31 bodies. It holds one page, for its per-vote absence.
+165 documents across all 31 administrative bodies of the 12 supported municipalities, chosen for mechanism coverage rather than inherited from the reading fixture: every roll-call layout, every way an attendance change is anchored, substitutions, declarations, per-line votes, corrected reposts. Each document records why it was selected. `fixtures/extraction-edge-cases.json` names the ones that drove a conclusion. Thira ΔΣ is not one of the 31 bodies. It holds one page, for its per-vote absence. Corfu ΔΣ (`Ψ06Ρ46ΜΓ2Α-ΠΤΓ`) is not one of them either. It holds one page, for a member who arrives and leaves during the same item.
 
 Converted from the golden fixture (`fixture:extraction-golden@v1`, removed from the tree once the suite reproduced its tallies). Each case carries the document and its selection metadata under `input.meta` (`pages`, `selectedBecause`, `namedEdgeCase`, `statedButUnstorable`), and one expectation per label under `expect.<field>.value`:
 
@@ -72,7 +72,7 @@ How each field compares, and why:
 
 **Roll call** — present and absent as sets of names, matched through `normalizeGreekName()` so tonos, case and a parenthetical nickname do not count as a difference. The detail lists who was lost and who was invented.
 
-**Attendance changes** — as a set of `type, name, anchor`. The anchor is part of the fact: a departure *after* item 5 and one *during* item 5 put the member on opposite sides of that vote. When the page pins its changes to something other than an agenda item (`anchoredBy`: a decision number or a phase of the session), the extracted changes must carry that anchor kind, or the replay places them wrongly.
+**Attendance changes** — as a set of `type, name, anchor`. The anchor is part of the fact: a departure *after* item 5 and one *during* item 5 put the member on opposite sides of that vote. When the page pins its changes to something other than an agenda item (`anchoredBy`: a decision number or a phase of the session), the extracted changes must carry that anchor kind, or the replay places them wrongly. A page can pin some changes to an agenda item and others to a phase. The label then says `agenda_item` and holds the others with no `agendaItem`, and those compare by name and direction only.
 
 **Per-vote absence** — «Κατά τη διαδικασία της ψηφοφορίας απουσίαζε…»: the members the page excludes from this decision's vote, compared as a set against `absent_for_vote` changes. An `absent_for_vote` that the reader pins to decision numbers is compared with `byDecisionNumber` by name and by range, never with `members`: the replay places it on those decisions. Scored only where the case carries `perVoteAbsence`.
 
