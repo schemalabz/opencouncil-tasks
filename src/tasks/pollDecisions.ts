@@ -14,8 +14,15 @@ import { readDecisionDocument } from './utils/readDecisionDocument.js';
 import { partitionReadDecisions, type ReadDecision } from './utils/decisionPartition.js';
 import { normalizeAda } from './utils/ada.js';
 import { errorMessage } from '../lib/errorMessage.js';
+import { throwIfCancelled, waitUntilCancelled } from '../lib/taskControl.js';
 
 const client = new Diavgeia();
+
+/** The items of a paged search. A cancel ends the wait for the next page. */
+async function* untilCancelled<T>(items: AsyncIterable<T>): AsyncGenerator<T> {
+    const pages = items[Symbol.asyncIterator]();
+    for (let next; !(next = await waitUntilCancelled(pages.next())).done;) yield next.value;
+}
 
 const RESOLVER_SYSTEM_PROMPT = `You are matching Greek municipal council agenda subjects to their corresponding decisions published on the Diavgeia transparency portal.
 
@@ -154,12 +161,14 @@ async function analyzeProtocolGaps(
         if (!found) {
             try {
                 const query = `protocolNumber:"${expectedPN}" AND organizationUid:"${diavgeiaUid}"`;
-                const response = await diavgeiaClient.searchAdvanced({ q: query, size: 1 });
+                const response = await waitUntilCancelled(diavgeiaClient.searchAdvanced({ q: query, size: 1 }));
                 if (response.decisions.length > 0) {
                     found = response.decisions[0];
                     fetchedDecisions.push(found);
                 }
-            } catch { /* skip */ }
+            } catch {
+                throwIfCancelled();
+            }
         }
 
         if (found) {
@@ -505,14 +514,14 @@ export async function gatherMeetingCandidates(
     const seenAdas = new Set<string>();
     const decisions: Decision[] = [];
     for (const scope of scopes) {
-        for await (const d of client.searchAll({
+        for await (const d of untilCancelled(client.searchAll({
             org: request.diavgeiaUid,
             from_issue_date: fromDate,
             to_issue_date: toDate,
             unit: scope.unit,
             signer: scope.signer,
             status: 'PUBLISHED',
-        })) {
+        }))) {
             if (!seenAdas.has(d.ada)) {
                 seenAdas.add(d.ada);
                 decisions.push(d);
@@ -536,14 +545,15 @@ export async function gatherMeetingCandidates(
                 continue;
             }
             try {
-                const d = await client.decision(ada);
+                const d = await waitUntilCancelled(client.decision(ada));
                 if (d.status !== 'PUBLISHED') {
                     lookups.push({ ada, outcome: 'not_found', organizationId: d.organizationId, organizationLabel: null });
                     continue;
                 }
                 const organizationLabel = d.organizationId === request.diavgeiaUid
                     ? null
-                    : await client.organization(d.organizationId).then(o => o.label, () => {
+                    : await waitUntilCancelled(client.organization(d.organizationId)).then(o => o.label, () => {
+                        throwIfCancelled();
                         log(`  lookup ${d.ada}: organization ${d.organizationId} name lookup failed`);
                         return d.organizationId;
                     });
@@ -553,6 +563,7 @@ export async function gatherMeetingCandidates(
                     decisions.push(d);
                 }
             } catch (e) {
+                throwIfCancelled();
                 const notFound = e instanceof DiavgeiaError && e.status === 404;
                 log(`  lookup ${ada}: ${notFound ? 'not found' : errorMessage(e)}`);
                 lookups.push({ ada, outcome: notFound ? 'not_found' : 'error', organizationId: null, organizationLabel: null });
@@ -570,12 +581,13 @@ export async function gatherMeetingCandidates(
         let added = 0;
         for (const k of outsideWindow) {
             try {
-                const d = await client.decision(k.ada);
+                const d = await waitUntilCancelled(client.decision(k.ada));
                 if (d.status !== 'PUBLISHED' || seenAdas.has(d.ada)) continue;
                 seenAdas.add(d.ada);
                 decisions.push(d);
                 added++;
             } catch (e) {
+                throwIfCancelled();
                 log(`  candidate ${k.ada} of this meeting: ${errorMessage(e)}`);
             }
         }
@@ -618,6 +630,7 @@ export async function gatherMeetingCandidates(
                     fromKnown: false,
                 };
             } catch (e) {
+                throwIfCancelled();
                 log(`  read failed for ${d.ada}: ${errorMessage(e)}`);
                 reads[i] = { decision: d, reading: null, readStatus: 'unreadable', fromKnown: false };
             }
@@ -710,13 +723,14 @@ export const pollDecisions: Task<PollDecisionsRequest, PollDecisionsResult> = as
             .filter(s => s.decision.ada)
             .map(async (s) => {
                 try {
-                    const d = await client.decision(s.decision.ada!);
+                    const d = await waitUntilCancelled(client.decision(s.decision.ada!));
                     metadata.set(s.subjectId, {
                         title: d.subject,
                         protocolNumber: d.protocolNumber,
                         publishDate: msToISODate(d.publishTimestamp),
                     });
                 } catch (e) {
+                    throwIfCancelled();
                     console.warn(`Failed to fetch Diavgeia metadata for ADA ${s.decision.ada}:`, e);
                 }
             });

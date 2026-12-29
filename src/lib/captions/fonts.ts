@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { getDataDir } from '../dataDir.js';
 import { errorMessage } from '../errorMessage.js';
+import { isCancellation, withTimeoutAndCancel } from '../taskControl.js';
 
 /**
  * Fonts for libass (`subtitles=...:fontsdir=`).
@@ -66,16 +67,20 @@ export async function ensureFonts(): Promise<string> {
         return CHIP_FONT_FAMILY;
     }
     try {
-        const res = await fetch(CHIP_FONT_URL, { signal: AbortSignal.timeout(30_000) });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const font = await withTimeoutAndCancel(30_000, async signal => {
+            const res = await fetch(CHIP_FONT_URL, { signal });
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            return Buffer.from(await res.arrayBuffer());
+        });
         // Written via a temp name so an interrupted fetch cannot leave a partial
         // font that libass would then fail to load.
         const tmp = `${chipFont}.${process.pid}.part`;
-        await fs.promises.writeFile(tmp, Buffer.from(await res.arrayBuffer()));
+        await fs.promises.writeFile(tmp, font);
         await fs.promises.rename(tmp, chipFont);
         console.log(`🔤 fetched ${CHIP_FONT_FAMILY} for the speaker chip`);
         return CHIP_FONT_FAMILY;
     } catch (err) {
+        if (isCancellation(err)) throw err;
         console.warn(`⚠️ ${CHIP_FONT_FAMILY} unavailable (${errorMessage(err)}); speaker chip falls back to ${CHIP_FONT_FALLBACK}`);
         return CHIP_FONT_FALLBACK;
     }

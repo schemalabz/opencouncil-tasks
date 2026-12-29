@@ -2,6 +2,7 @@ import { AuthorityType, CityLanguage, SubjectContext } from '../types.js';
 import { DEFAULT_AUTHORITY_TYPE, authorityTerms } from './authority.js';
 import { aiChat, ResultWithUsage, NO_USAGE } from './ai.js';
 import { getLanguageConfig, languageDirectiveSuffix } from './language.js';
+import { isCancellation } from './taskControl.js';
 
 export interface SubjectContextParams {
   subjectName: string;
@@ -141,6 +142,7 @@ export async function getSubjectContextWithClaude(params: SubjectContextParams):
       batchMode: result.batchMode
     };
   } catch (error) {
+    if (isCancellation(error)) throw error;
     console.error('Error getting subject context with Claude:', error);
     return {
       result: {

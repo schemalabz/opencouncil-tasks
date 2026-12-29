@@ -169,20 +169,20 @@ describe('generateHighlight', () => {
       fs.rmSync(dataDir, { recursive: true, force: true });
     });
 
-    it('leaves no captions file and no clip when it is cancelled right after the alignment', async () => {
+    it('leaves no captions file and no clip when it is cancelled while the captions file is written', async () => {
       const { generateHighlight, startTask } = await load();
-      const written = vi.spyOn(fs.promises, 'writeFile');
+      const writeFile = fs.promises.writeFile;
       let ended: Promise<any> | undefined;
-      const task = startTask(generateHighlight, request, async (init) => {
+      const task = startTask(generateHighlight, request, async (init) =>
         // Only the alignment is a POST: the font and the video are not found
-        if (init?.method !== 'POST') return new Response(null, { status: 404 });
-        ended = task.cancel(5_000);
-        return Response.json({ words: [] });
+        init?.method === 'POST' ? Response.json({ words: [] }) : new Response(null, { status: 404 }));
+      vi.spyOn(fs.promises, 'writeFile').mockImplementation(async (...args) => {
+        await writeFile(...args);
+        if (/captions-.*\.ass$/.test(String(args[0]))) ended = task.cancel(5_000);
       });
       await task.completion;
 
       expect(await ended).toMatchObject({ status: 'cancelled' });
-      expect(written.mock.calls.map(([file]) => String(file))).toContainEqual(expect.stringMatching(/captions-.*\.ass$/));
       expect(fs.readdirSync(dataDir)).toEqual(['fonts']);
     });
 

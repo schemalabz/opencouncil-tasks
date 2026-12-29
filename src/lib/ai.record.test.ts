@@ -88,6 +88,27 @@ describe('aiChat recording and policy', () => {
         expect(records[0].response?.stopReason).toBe('refusal');
     });
 
+    it('records a cancelled call, and logs no error for it', async () => {
+        const { newTaskControl, runWithTaskControl } = await import('./taskControl.js');
+        fetchMock.mockImplementation((_url: string, init: RequestInit) => new Promise((_resolve, reject) => {
+            init.signal!.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+        }));
+        const logged = (['log', 'warn', 'error'] as const).map(method => vi.spyOn(console, method).mockImplementation(() => { }));
+        try {
+            const control = newTaskControl('task_cancelled');
+            const call = runWithTaskControl(control, () => aiChat({ systemPrompt: 'sys-cancel', userPrompt: 'u', label: 'x' }));
+            const ended = expect(call).rejects.toMatchObject({ name: 'TaskCancelledError' });
+            await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
+            control.cancel.abort();
+            await ended;
+            expect(logged.flatMap(spy => spy.mock.calls).map(args => args.join(' ')).filter(line => /error/i.test(line))).toEqual([]);
+        } finally {
+            logged.forEach(spy => spy.mockRestore());
+        }
+        expect(records).toHaveLength(1);
+        expect(records[0]).toMatchObject({ label: 'x', error: { class: 'TaskCancelledError' } });
+    });
+
     it('refuses a model it cannot price when a spend ceiling is set', async () => {
         await policy.runWithCallPolicy({ ...policy.DEFAULT_POLICY, budget: { limitUsd: 1, spentUsd: 0 } }, () =>
             expect(aiChat({ systemPrompt: 's', userPrompt: 'u', model: 'claude-unpriced-9', label: 'x' })).rejects.toThrow(/No price for claude-unpriced-9/));

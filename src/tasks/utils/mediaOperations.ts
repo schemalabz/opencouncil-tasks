@@ -2,7 +2,7 @@ import path from "path";
 import crypto from "crypto";
 import { childEnv } from '../../lib/childEnv.js';
 import { runChild, runFfmpeg } from '../../lib/childProcess.js';
-import { isCancellation } from '../../lib/taskControl.js';
+import { getTaskControl, isCancellation, throwIfCancelled } from '../../lib/taskControl.js';
 import { assertFetchableUrl } from '../../lib/fetchableUrl.js';
 import { loggableUrl } from './mediaSource.js';
 import fs from "fs";
@@ -183,6 +183,7 @@ export async function getVideoResolution(videoPath: string): Promise<{width: num
         return { width, height };
         
     } catch (error) {
+        if (isCancellation(error)) throw error;
         console.error(`❌ Failed to get video resolution for ${videoPath}:`, error);
         throw new Error(`Failed to get video resolution: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -373,7 +374,7 @@ export function normalizeUtteranceTimestamps(utterances: Array<{
  */
 const getRemoteContentLength = async (url: string): Promise<number | null> => {
     try {
-        const response = await fetch(url, { method: "HEAD" });
+        const response = await fetch(url, { method: "HEAD", signal: getTaskControl()?.cancel.signal });
         if (response.ok) {
             const size = parseContentLength(response.headers.get("content-length"));
             if (size !== null) {
@@ -381,13 +382,14 @@ const getRemoteContentLength = async (url: string): Promise<number | null> => {
             }
         }
     } catch (error) {
+        throwIfCancelled();
         console.warn(`⚠️ HEAD ${loggableUrl(url)} failed: ${errorMessage(error)}`);
     }
 
     // HEAD gave us nothing, so ask for one byte instead — the full length comes back in
     // Content-Range for a fraction of the transfer
     try {
-        const response = await fetch(url, { headers: { Range: "bytes=0-0" } });
+        const response = await fetch(url, { headers: { Range: "bytes=0-0" }, signal: getTaskControl()?.cancel.signal });
         try {
             if (response.status === 206) {
                 return parseContentRangeTotal(response.headers.get("content-range"));
@@ -405,6 +407,7 @@ const getRemoteContentLength = async (url: string): Promise<number | null> => {
             await response.body?.cancel().catch(() => undefined);
         }
     } catch (error) {
+        throwIfCancelled();
         console.warn(`⚠️ Could not read size of ${loggableUrl(url)}: ${errorMessage(error)}`);
     }
 
@@ -485,7 +488,7 @@ export const downloadFile = async (url: string): Promise<string> => {
     // A random suffix keeps concurrent downloads of the same url from sharing a temp file
     const partPath = `${fileName}.part-${Math.random().toString(36).substring(2, 15)}`;
     try {
-        const response = await fetch(url);
+        const response = await fetch(url, { signal: getTaskControl()?.cancel.signal });
         if (!response.ok) {
             throw new Error(`HTTP ${response.status} ${response.statusText}`);
         }
@@ -506,6 +509,7 @@ export const downloadFile = async (url: string): Promise<string> => {
         return fileName;
     } catch (error) {
         await fs.promises.rm(partPath, { force: true }).catch(() => undefined);
+        throwIfCancelled();
         throw new Error(`Failed to download ${loggableUrl(url)}: ${errorMessage(error)}`);
     }
 };

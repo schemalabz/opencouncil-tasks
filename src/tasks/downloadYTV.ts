@@ -9,7 +9,7 @@ import { pipeline as streamPipeline } from "stream/promises";
 import type { ReadableStream } from "stream/web";
 import { assertFetchableUrl } from '../lib/fetchableUrl.js';
 import { runChild, runFfmpeg, type RunChildOptions } from '../lib/childProcess.js';
-import { abortableSleep, getTaskControl, isCancellation, TaskCancelledError, throwIfCancelled } from '../lib/taskControl.js';
+import { abortableSleep, getTaskControl, isCancellation, TaskCancelledError, throwIfCancelled, waitUntilCancelled, withTimeoutAndCancel } from '../lib/taskControl.js';
 import { helpers as ytdlpHelpers } from "ytdlp-nodejs";
 import { getMediaDurationSeconds, probeVideoTiming } from "./utils/mediaOperations.js";
 import { isSpacesUrl } from "./utils/spacesUrl.js";
@@ -242,6 +242,8 @@ export async function downloadUntilComplete(
                         console.log(`[download-complete] ${shownUrl}: still ${lastLiveStatus ?? 'downloading'} at ${elapsedMin()}min — ${formatBytes(bytes)} downloaded`);
                     }
                 } catch (err) {
+                    // Nothing awaits the sample, so it must not rethrow the cancel
+                    if (isCancellation(err)) return;
                     console.warn(`[download-complete] ${shownUrl}: live_status check failed at ${elapsedMin()}min (${(err as Error).message}) — ${formatBytes(bytes)} downloaded`);
                     // The samples feed the log and a fresher M: not worth more requests from a
                     // flagged address. A stale M can only cost an extra retry.
@@ -503,11 +505,19 @@ async function acquireMediaCache(key: string): Promise<() => void> {
     let release!: () => void;
     const current = new Promise<void>(resolve => { release = resolve; });
     cacheDownloads.set(key, current);
-    await previous;
-    return () => {
+    const leave = () => {
         if (cacheDownloads.get(key) === current) cacheDownloads.delete(key);
         release();
     };
+    if (!previous) return leave;
+    try {
+        await waitUntilCancelled(previous);
+    } catch (err) {
+        // The download that this task waited for still runs, so the next task in line waits for it
+        void previous.then(leave);
+        throw err;
+    }
+    return leave;
 }
 
 async function acquireDownload(youtubeUrl: string, onProgress: ProgressFn, taskLocal: boolean): Promise<RawVideo & { source: MediaSourceInfo }> {
@@ -974,10 +984,11 @@ const HEADERS = {
 /** The content type when the URL serves a video or audio file, else undefined (a page, an error, no answer). */
 async function mediaFileType(url: string): Promise<string | undefined> {
     try {
-        const res = await fetchMedia(url, { method: 'HEAD', headers: HEADERS, signal: AbortSignal.timeout(15_000) });
+        const res = await withTimeoutAndCancel(15_000, signal => fetchMedia(url, { method: 'HEAD', headers: HEADERS, signal }));
         const type = res.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
         return res.ok && type && /^(video|audio)\//.test(type) ? type : undefined;
     } catch {
+        throwIfCancelled();
         return undefined;
     }
 }
@@ -989,7 +1000,7 @@ const downloadUrl = async (url: string, outputPath: string) => {
     const partialPath = `${outputPath}.${randomUUID()}.part`;
     try {
         assertFetchableUrl(url, 'youtubeUrl');
-        const response = await fetchMedia(url, { headers: HEADERS });
+        const response = await fetchMedia(url, { headers: HEADERS, signal: getTaskControl()?.cancel.signal });
         if (!response.ok) {
             await response.body?.cancel();
             throw new MediaHttpError(response.status, url, response.statusText);
@@ -1022,7 +1033,7 @@ let activeYtDlpCalls = 0;
 
 /** Do not read the Python zipapp while its updater is replacing it. */
 async function withYtDlpBinary<T>(call: () => Promise<T>): Promise<T> {
-    while (ytDlpUpdateInFlight) await ytDlpUpdateInFlight;
+    while (ytDlpUpdateInFlight) await waitUntilCancelled(ytDlpUpdateInFlight);
     activeYtDlpCalls++;
     try { return await call(); }
     finally { activeYtDlpCalls--; }
@@ -1047,7 +1058,7 @@ async function updateYtDlp(): Promise<void> {
     // update on each of up to ~30 attempts adds a network round-trip (up to 60s) per
     // retry for nothing. Once an hour is plenty.
     if (process.env.YTDLP_AUTO_UPDATE === 'false' || activeYtDlpCalls > 0) return;
-    if (ytDlpUpdateInFlight) return ytDlpUpdateInFlight;
+    if (ytDlpUpdateInFlight) return waitUntilCancelled(ytDlpUpdateInFlight);
     if (Date.now() - lastYtDlpUpdateCheck < 60 * 60_000) return;
     lastYtDlpUpdateCheck = Date.now();
 
@@ -1098,9 +1109,9 @@ async function updateYtDlp(): Promise<void> {
             updateProcess.kill('SIGKILL');
             console.warn('yt-dlp update check timed out');
         }, 60000);
-    });
-    try { await ytDlpUpdateInFlight; }
-    finally { ytDlpUpdateInFlight = undefined; }
+    }).finally(() => { ytDlpUpdateInFlight = undefined; });
+    // Other tasks wait for the same update, so a cancel ends only the wait of this one
+    await waitUntilCancelled(ytDlpUpdateInFlight);
 }
 
 async function downloadWithYtDlp(

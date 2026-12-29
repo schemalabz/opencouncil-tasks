@@ -1,6 +1,7 @@
 import mammoth from "mammoth";
 import { assertFetchableUrl } from "./fetchableUrl.js";
 import { loggableUrl } from "../tasks/utils/mediaSource.js";
+import { getTaskControl } from "./taskControl.js";
 
 /**
  * Agenda documents arrive as whatever the municipality published. Claude's
@@ -197,7 +198,7 @@ export const convertDocxToHtml = async (docx: Buffer): Promise<string> => {
  */
 export const downloadBounded = async (url: string, maxBytes: number, field = 'agendaUrl'): Promise<Buffer> => {
     assertFetchableUrl(url, field);
-    const response = await fetch(url);
+    const response = await fetch(url, { signal: getTaskControl()?.cancel.signal });
     if (!response.ok) {
         throw new Error(`Failed to download document from ${loggableUrl(url)}: ${response.status} ${response.statusText}`);
     }

@@ -5,7 +5,9 @@ import http from "http";
 import os from "os";
 import path from "path";
 import { Readable } from "stream";
-import { isMissingObjectError, putPublicFile, resolveUploadKey, uploadToSpaces } from "./uploadToSpaces.js";
+import { startTask } from "../lib/cancelFixtures.js";
+import { isMissingObjectError, overwriteSpacesObject, putPublicFile, resolveUploadKey, uploadToSpaces } from "./uploadToSpaces.js";
+import { spacesUrlForKey } from "./utils/spacesUrl.js";
 
 describe("putPublicFile", () => {
     afterEach(() => vi.restoreAllMocks());
@@ -176,5 +178,95 @@ describe("uploadToSpaces logs", () => {
 
         const message = error.mock.calls.map((args) => String(args[0])).join("\n");
         expectNoLocation(message);
+    });
+});
+
+describe("a cancelled upload", () => {
+    let dir: string;
+    let storage: http.Server;
+    let requests: string[];
+    let puts: http.IncomingMessage[];
+    let holdHead: boolean;
+
+    beforeEach(async () => {
+        dir = fs.mkdtempSync(path.join(os.tmpdir(), "cancel-upload-"));
+        requests = [];
+        puts = [];
+        holdHead = false;
+        // A storage that takes an upload and never confirms it
+        storage = http.createServer((req, res) => {
+            requests.push(`${req.method} ${req.url}`);
+            if (req.method === "HEAD") return void (holdHead || res.writeHead(404).end());
+            if (req.method === "POST") return void res.end("<InitiateMultipartUploadResult><UploadId>U1</UploadId></InitiateMultipartUploadResult>");
+            if (req.method === "DELETE") return void res.writeHead(204).end();
+            puts.push(req.resume());
+        });
+        await new Promise<void>(resolve => storage.listen(0, "127.0.0.1", resolve));
+        vi.stubEnv("DO_SPACES_ENDPOINT", `http://127.0.0.1:${(storage.address() as { port: number }).port}`);
+        vi.stubEnv("DO_SPACES_BUCKET", "STUB_BUCKET");
+        vi.stubEnv("DO_SPACES_KEY", "k");
+        vi.stubEnv("DO_SPACES_SECRET", "s");
+        vi.spyOn(console, "error").mockImplementation(() => { });
+    });
+
+    afterEach(async () => {
+        vi.unstubAllEnvs();
+        vi.unstubAllGlobals();
+        vi.restoreAllMocks();
+        await new Promise<void>(resolve => { storage.close(() => resolve()); storage.closeAllConnections(); });
+        fs.rmSync(dir, { recursive: true, force: true });
+    });
+
+    it("does not open the file of a task that was cancelled just before, whose cleanup then deletes it", async () => {
+        const file = path.join(dir, "clip.mp4");
+        fs.writeFileSync(file, "video");
+        const uncaught: unknown[] = [];
+        const onUncaught = (error: unknown) => { uncaught.push(error); };
+        const others = process.listeners("uncaughtException");
+        process.removeAllListeners("uncaughtException").on("uncaughtException", onUncaught);
+        try {
+            let ended!: Promise<unknown>;
+            let reachedUpload = false;
+            const task = startTask(async () => {
+                await new Promise(resolve => setImmediate(resolve));
+                // The task runs, and reaches the upload with no checkpoint after the cancel
+                ended = task.cancel(5_000);
+                const upload = overwriteSpacesObject(spacesUrlForKey("videos/clip.mp4"), file);
+                fs.rmSync(file);
+                // Not an earlier failure, which would never open the file
+                await expect(upload).rejects.toMatchObject({ name: "TaskCancelledError" });
+                reachedUpload = true;
+                return upload;
+            }, {});
+            await task.completion;
+
+            expect(await ended).toMatchObject({ status: "cancelled" });
+            expect(reachedUpload).toBe(true);
+            await new Promise(resolve => setTimeout(resolve, 50));
+            expect(uncaught).toEqual([]);
+            expect(requests).toEqual([]);
+        } finally {
+            process.removeListener("uncaughtException", onUncaught);
+            for (const listener of others) process.on("uncaughtException", listener);
+        }
+    });
+
+    it.each([
+        ["one request", 1024, 1],
+        ["parts", 12 * 1024 * 1024, 3],
+    ])("ends at once when the file goes in %s, and leaves nothing open", async (kind, bytes, expectedPuts) => {
+        const file = path.join(dir, "clip.mp4");
+        fs.writeFileSync(file, Buffer.alloc(bytes));
+
+        const task = startTask(uploadToSpaces, { files: file, spacesPath: "videos" });
+        await vi.waitFor(() => expect(puts).toHaveLength(expectedPuts), 5_000);
+        const callback = await task.cancel();
+
+        expect(callback).toMatchObject({ status: "cancelled" });
+        expect(callback).not.toHaveProperty("error");
+        await vi.waitFor(() => expect(puts.every(put => put.destroyed)).toBe(true));
+        // The parts that arrived cost storage until the upload is given up
+        if (kind === "parts") await vi.waitFor(() => expect(requests.some(r => r.startsWith("DELETE") && r.includes("uploadId=U1"))).toBe(true));
+        expect(console.error).not.toHaveBeenCalledWith(expect.stringContaining("Error uploading"), expect.anything());
     });
 });

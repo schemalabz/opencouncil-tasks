@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { format } from "node:util";
 import { geocodeInRegion, geocodeLocation } from "./geocode.js";
+import { newTaskControl, runWithTaskControl } from "./taskControl.js";
 
 const mockedFetch = vi.fn<typeof fetch>();
 
@@ -168,5 +169,39 @@ describe("geocodeInRegion", () => {
 
         await expect(geocodeInRegion("Α", "Δυτική Ελλάδα", "GR")).resolves.toBeNull();
         expect(mockedFetch).toHaveBeenCalledOnce();
+    });
+});
+
+describe("a cancelled task", () => {
+    /** A fetch that answers when the test says so, and rejects when its signal aborts. */
+    const pending: Array<{ address: string; answer: (response: Response) => void }> = [];
+    beforeEach(() => {
+        pending.length = 0;
+        vi.stubGlobal("fetch", (url: string, init?: RequestInit) => new Promise<Response>((answer, reject) => {
+            pending.push({ address: new URL(url).searchParams.get("address")!, answer });
+            init?.signal?.addEventListener("abort", () => reject(init.signal!.reason));
+        }));
+        vi.spyOn(console, "warn").mockImplementation(() => { });
+        vi.spyOn(console, "error").mockImplementation(() => { });
+    });
+    afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+    it("does not end the lookup of a region that another task waits for", async () => {
+        const [first, second] = [newTaskControl("a"), newTaskControl("b")];
+        const lookup = (control: ReturnType<typeof newTaskControl>, place: string) =>
+            runWithTaskControl(control, () => geocodeInRegion(place, "Region of the cancel test"));
+        const cancelled = lookup(first, "Place A");
+        pending[0].answer(okResponse(["route"], 1, 1));
+        await vi.waitFor(() => expect(pending).toHaveLength(2));
+        const kept = lookup(second, "Place B");
+        pending[2].answer(okResponse(["route"], 2, 2));
+        await new Promise(resolve => setTimeout(resolve, 20));
+
+        first.cancel.abort();
+        await expect(cancelled).rejects.toMatchObject({ name: "TaskCancelledError" });
+        pending[1].answer(okResponse(["administrative_area_level_1"], 3, 3));
+
+        await expect(kept).resolves.toEqual({ lat: 2, lng: 2 });
+        expect(pending.map(request => request.address)).toEqual(["Place A, Region of the cancel test", "Region of the cancel test", "Place B, Region of the cancel test"]);
     });
 });

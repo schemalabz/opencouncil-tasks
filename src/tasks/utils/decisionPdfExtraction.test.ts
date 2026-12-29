@@ -633,7 +633,7 @@ describe('extractDecisionFromPdf', () => {
         expect(result).toMatchObject({ ...mockResult, attendanceChanges: [], presidedBy: null, actingSecretary: null, subjectHeading: '' });
         expect(usage).toEqual({ input_tokens: 100, output_tokens: 50 });
         expect(mockAiChat).toHaveBeenCalledOnce();
-        expect(fetchSpy).toHaveBeenCalledWith('https://example.com/test-unique-extraction-url.pdf');
+        expect(fetchSpy).toHaveBeenCalledWith('https://example.com/test-unique-extraction-url.pdf', expect.anything());
 
         fetchSpy.mockRestore();
     });

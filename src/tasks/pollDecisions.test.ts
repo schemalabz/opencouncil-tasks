@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { format } from "node:util";
 import type { Decision } from '@schemalabs/diavgeia-cli';
 import type { PollDecisionsRequest } from "../types.js";
@@ -53,6 +53,7 @@ import { aiChat } from "../lib/ai.js";
 import { extractDecisionsFromPdfs } from "./utils/extractionPipeline.js";
 import { readDecisionDocument } from "./utils/readDecisionDocument.js";
 import { pollDecisions } from "./pollDecisions.js";
+import { startTask } from "../lib/cancelFixtures.js";
 
 const mockAiChat = vi.mocked(aiChat);
 const mockReadDecision = vi.mocked(readDecisionDocument);
@@ -1143,5 +1144,46 @@ describe("pollDecisions - linked decision without an ΑΔΑ", () => {
 
         const prompt = JSON.stringify(mockAiChat.mock.calls[0]);
         expect(prompt).not.toContain("ADA: undefined");
+    });
+});
+
+describe("pollDecisions - a cancel", () => {
+    afterEach(() => {
+        vi.unstubAllGlobals();
+        vi.restoreAllMocks();
+        for (const mock of [mockDecision, mockOrganization]) mock.mockReset();
+    });
+    const never = () => new Promise<never>(() => { });
+    const decision = makeDecision({ ada: "ΑΑΑ1-ΒΒ1", subject: "One" });
+
+    it.each([
+        ["the search", () => { mockSearchAll.mockReturnValue({ [Symbol.asyncIterator]: () => ({ next: vi.fn(never) }) }); return mockSearchAll; }, {}],
+        ["the lookup of a typed ΑΔΑ", () => { mockSearchAll.mockReturnValue(asyncIter([])); mockDecision.mockImplementation(never); return mockDecision; }, { lookupAdas: ["9ΩPTΩΞ1-0YΣ"] }],
+    ])("ends the wait for %s at once", async (_name, arrange, overrides) => {
+        const log = vi.spyOn(console, "log").mockImplementation(() => { });
+        const waiting = arrange();
+        const calls = waiting.mock.calls.length;
+        const task = startTask(pollDecisions, makeRequest(overrides));
+        await vi.waitFor(() => expect(waiting.mock.calls.length).toBeGreaterThan(calls));
+
+        expect(await task.cancel()).toMatchObject({ status: "cancelled" });
+        expect(log.mock.calls.flat().join("\n")).not.toMatch(/lookup .*:/);
+    });
+
+    it("is not a document that cannot be read", async () => {
+        const log = vi.spyOn(console, "log").mockImplementation(() => { });
+        mockSearchAll.mockReturnValue(asyncIter([decision, makeDecision({ ada: "ΑΑΑ2-ΒΒ2", subject: "Two" })]));
+        // The read fails in the way that an aborted request fails
+        let abort!: (error: Error) => void;
+        mockReadDecision.mockReset();
+        mockReadDecision.mockImplementation(() => new Promise((_, reject) => { abort = reject; }));
+        const task = startTask(pollDecisions, makeRequest());
+        await vi.waitFor(() => expect(mockReadDecision).toHaveBeenCalled());
+
+        const ended = task.cancel();
+        abort(new DOMException("This operation was aborted", "AbortError") as unknown as Error);
+
+        expect(await ended).toMatchObject({ status: "cancelled" });
+        expect(log.mock.calls.flat().join("\n")).not.toMatch(/read failed|PHASE 0/);
     });
 });

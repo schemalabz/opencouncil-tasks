@@ -317,11 +317,10 @@ export class TaskManager {
 
     /**
      * Cancel a task. Queued tasks are removed immediately ('cancelled');
-     * running tasks get their signal aborted ('cancelling'). It stops at once: child
-     * processes, LLM calls, transcription and alignment requests, the wait for a
-     * diarization or a voiceprint, and the pause before a retry. Other work (an HTTP
-     * download, an upload, the creation of a Mux asset) runs to its end, and the task
-     * stops at the next checkpoint. Returns null for unknown/finished ids.
+     * running tasks get their signal aborted ('cancelling'). Child processes, requests,
+     * uploads, downloads, waits and retry pauses stop at once. Only an open request to
+     * create a Mux asset runs to its end, and the asset is then deleted. Returns null for
+     * unknown/finished ids.
      */
     public cancelTask(taskId: string): 'cancelling' | 'cancelled' | null {
         const queuedIndex = this.taskQueue.findIndex(t => t.taskId === taskId);

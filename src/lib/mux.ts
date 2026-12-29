@@ -1,8 +1,10 @@
 import dotenv from "dotenv";
+import { getTaskControl, throwIfCancelled } from "./taskControl.js";
 
 dotenv.config();
 
 const MUX_ASSETS_URL = "https://api.mux.com/video/v1/assets";
+const MUX_REQUEST_TIMEOUT_MS = 60_000;
 
 export type MuxResult = { playbackId: string; assetId: string };
 
@@ -29,8 +31,13 @@ const generateMockId = (prefix: string): string => {
 /**
  * Create a Mux asset and return the playback ID + asset ID immediately,
  * without waiting for the asset to become ready.
+ *
+ * A cancelled task creates no asset. A request that is open at the cancel runs to its end: Mux can
+ * have made the asset already, and only the answer gives its ID. The asset is then deleted here, and
+ * the call ends with TaskCancelledError. The create and the delete can each take up to 60 seconds.
  */
 export const createMuxAsset = async (videoUrl: string): Promise<MuxResult> => {
+    throwIfCancelled();
     const creds = getMuxCredentials();
 
     // If no Mux credentials, return mock IDs
@@ -48,6 +55,7 @@ export const createMuxAsset = async (videoUrl: string): Promise<MuxResult> => {
             "Content-Type": "application/json",
             Authorization: creds.authHeader,
         },
+        signal: AbortSignal.timeout(MUX_REQUEST_TIMEOUT_MS),
     });
 
     if (!response.ok) {
@@ -60,6 +68,15 @@ export const createMuxAsset = async (videoUrl: string): Promise<MuxResult> => {
     const playbackId: string = data.data.playback_ids[0].id;
     console.log(`Mux asset created: ${assetId}, playback ID: ${playbackId}`);
 
+    if (getTaskControl()?.cancel.signal.aborted) {
+        try {
+            await deleteMuxAsset(assetId);
+        } catch (error) {
+            console.warn(`Task cancelled, but its Mux asset ${assetId} could not be deleted:`, error);
+        }
+        throwIfCancelled();
+    }
+
     return { playbackId, assetId };
 };
 
@@ -70,6 +87,7 @@ export const deleteMuxAsset = async (assetId: string): Promise<void> => {
     const response = await fetch(`${MUX_ASSETS_URL}/${assetId}`, {
         method: "DELETE",
         headers: { Authorization: creds.authHeader },
+        signal: AbortSignal.timeout(MUX_REQUEST_TIMEOUT_MS),
     });
 
     if (!response.ok) {

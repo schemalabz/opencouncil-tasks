@@ -7,7 +7,7 @@
 import { AuthorityType, CityLanguage, DiscussionStatus, SpeakerContribution } from "../../types.js";
 import { IdCompressor, formatTime, formatTokenCount } from "../../utils.js";
 import { aiChat, addUsage, NO_USAGE, NO_USAGE_STATS, type UsageStats } from "../../lib/ai.js";
-import { batchFirstEnabled } from "../../lib/taskControl.js";
+import { batchFirstEnabled, isCancellation } from "../../lib/taskControl.js";
 import { getLanguageConfig } from "../../lib/language.js";
 import { getSpeakerContributionsSystemPrompt } from "./prompts.js";
 import { CompressedTranscript, SubjectInProgress, ExtractedUtterances, UtteranceStatus } from "./types.js";
@@ -248,6 +248,7 @@ export async function generateSpeakerContributionsInBatches(
             currentBatchSize = INITIAL_BATCH_SIZE;
 
         } catch (error) {
+            if (isCancellation(error)) throw error;
             console.error(`   ✗ Batch ${batchNumber} failed:`, error instanceof Error ? error.message : String(error));
 
             // Retry with smaller batch if possible
@@ -451,6 +452,7 @@ ${fullDiscussion}
             batchMode: result.batchMode
         };
     } catch (error) {
+        if (isCancellation(error)) throw error;
         // Rethrow so the caller's batch-shrink retry can run. Returning fallback
         // text here made that retry unreachable, so one transient API failure or
         // one max_tokens truncation became permanent error text for the whole

@@ -1,5 +1,6 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { addUsage, NO_USAGE } from '../../lib/ai.js';
+import { throwIfCancelled } from '../../lib/taskControl.js';
 import { ExtractedDecisionResult } from '../../types.js';
 import {
     extractDecisionFromPdf,
@@ -97,6 +98,8 @@ export async function extractDecisionsFromPdfs(
             })
         );
 
+        throwIfCancelled();
+
         for (let j = 0; j < batchResults.length; j++) {
             const result = batchResults[j];
             if (result.status === 'fulfilled') {
@@ -162,6 +165,7 @@ export async function extractDecisionsFromPdfs(
                 console.log(`  Unmatched names: ${llmResult.stillUnmatched.join(', ')}`);
             }
         } catch (error) {
+            throwIfCancelled();
             const msg = error instanceof Error ? error.message : 'Unknown error';
             console.warn(`  LLM matching failed: ${msg}`);
             warnings.push(`LLM name matching failed: ${msg}`);
