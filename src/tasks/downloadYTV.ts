@@ -15,7 +15,7 @@ import { getMediaDurationSeconds, probeVideoTiming } from "./utils/mediaOperatio
 import { isSpacesUrl } from "./utils/spacesUrl.js";
 import {
     MEDIA_INFO_TEMPLATE, parseMediaInfo, isDirectFile, toSourceInfo, cacheKeyFor,
-    classifyMediaError, isBotCheckError, isPermanentMediaError, mediaErrorMessage, MediaDownloadError, MediaHttpError, type MediaInfo, loggableUrl, ytDlpFailure,
+    classifyMediaError, isBotCheckError, isPermanentMediaError, mediaErrorMessage, MediaDownloadError, MediaHttpError, type MediaInfo, loggableUrl, printable, ytDlpFailure,
 } from "./utils/mediaSource.js";
 import { fetchMedia, mediaProxy } from "./utils/mediaFetch.js";
 import type { InspectMediaResponse, MediaSourceInfo } from "../types.js";
@@ -1093,7 +1093,7 @@ async function updateYtDlp(): Promise<void> {
                 }
             } else {
                 // Log but don't fail - we can still try with existing version
-                console.warn(`yt-dlp update check failed (code ${code}): ${stderr || stdout}`);
+                console.warn(`yt-dlp update check failed (code ${code}): ${printable(stderr || stdout)}`);
             }
             resolve();
         });

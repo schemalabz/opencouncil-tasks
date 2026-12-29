@@ -1,6 +1,8 @@
 import { createHash } from 'crypto';
+import { STATUS_CODES } from 'http';
+import path from 'path';
 import { ChildProcessError } from '../../lib/childProcess.js';
-import { mediaProxy } from './mediaFetch.js';
+import { proxySettings } from './mediaFetch.js';
 import type { MediaSourceInfo, MediaUnsupportedReason, MediaFailure } from '../../types.js';
 
 /**
@@ -34,6 +36,9 @@ export interface MediaInfo {
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v !== '' ? v : undefined);
 const positive = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined);
 
+/** A line of the output as a message may quote it. The id can be made from a link (see LINK_READERS). */
+const quoted = (line: string) => printable(line.replace(/("id":\s*"| video #)(?:[^"\\]|\\.)*/g, '$1…')).slice(0, 200);
+
 /**
  * Parses the `-O MEDIA_INFO_TEMPLATE` output: one JSON line per video found (yt-dlp may print
  * warnings before them). A page where yt-dlp finds nothing exits 0 with no output; a
@@ -46,14 +51,14 @@ export function parseMediaInfo(stdout: string): MediaInfo {
     try {
         raw = JSON.parse(lines[lines.length - 1]);
     } catch {
-        throw new Error(`yt-dlp printed unreadable media info: ${printable(lines[lines.length - 1]).slice(0, 200)}`);
+        throw new Error(`yt-dlp printed unreadable media info: ${quoted(lines[lines.length - 1])}`);
     }
     if (lines.length > 1 || str(raw.playlist_id)) throw new Error(SEVERAL_VIDEOS);
     const line = lines[0];
     const extractor = str(raw.extractor_key);
     const id = raw.id === undefined || raw.id === null ? undefined : String(raw.id);
     if (!extractor || !id) {
-        throw new Error(`yt-dlp media info lacks an extractor or id: ${printable(line).slice(0, 200)}`);
+        throw new Error(`yt-dlp media info lacks an extractor or id: ${quoted(line)}`);
     }
     const started = positive(raw.release_timestamp) ?? positive(raw.timestamp);
     const chapters = Array.isArray(raw.chapters)
@@ -121,13 +126,30 @@ export function loggableUrl(value: string): string {
     return url.protocol === 'https:' || url.protocol === 'http:' ? url.origin : '<url>';
 }
 
+/** The id at the source. For the readers of LINK_READERS, the name of the page or the file. */
+function shownId(info: MediaInfo): string | undefined {
+    if (!LINK_READERS.includes(info.extractor)) return info.id.split('?')[0];
+    // A file that the server found itself has its name as the id, and no page
+    if (!info.webpageUrl) return info.direct ? info.id : undefined;
+    if (!URL.canParse(info.webpageUrl)) return undefined;
+    const { name } = path.posix.parse(new URL(info.webpageUrl).pathname);
+    try { return decodeURIComponent(name) || undefined; }
+    catch { return name; }
+}
+
+/** For a video with no title, yt-dlp makes one from the id: `generic video #<id>`. */
+function shownTitle({ extractor, id, title }: MediaInfo): string | undefined {
+    if (!title?.endsWith(` video #${id}`)) return title;
+    return LINK_READERS.includes(extractor) ? undefined : title.split('?')[0];
+}
+
 /** The API view of a looked-up source. */
 export function toSourceInfo(info: MediaInfo): MediaSourceInfo {
     return {
         kind: isDirectFile(info) ? 'file' : 'yt-dlp',
         extractor: info.extractor,
-        id: info.id,
-        title: info.title,
+        id: shownId(info),
+        title: shownTitle(info),
         durationSeconds: info.durationSec,
         liveStatus: info.liveStatus,
         startedAt: info.startedAt,
@@ -148,7 +170,7 @@ const urlHash = (url: string) => createHash('sha256').update(url).digest('hex').
  * origin and original id in a digest; sanitizing an id must not make distinct ids collide.
  */
 export function cacheKeyFor(info: MediaInfo, url: string): string {
-    if (info.extractor === 'Generic' || info.extractor === 'HTML5MediaEmbed') return `url-${urlHash(url)}`;
+    if (LINK_READERS.includes(info.extractor)) return `url-${urlHash(url)}`;
     const id = info.id.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 80);
     if (info.extractor === 'Youtube') return id;
     if (info.extractor === 'Facebook') return `fb-${id}`;
@@ -223,12 +245,88 @@ const errorLines = (text: string): string[] =>
  * Failure prose does not need the object path or query. Preserve the provider origin
  * so callbacks, MCP histories and seed exports cannot become usable signed links.
  */
-function printable(text: string): string {
-    const proxy = mediaProxy();
-    return (proxy ? text.split(proxy).join('<proxy>') : text).replace(/https?:\/\/[^\s"'<>]+/gi, value => {
-        try { return new URL(value).origin; }
-        catch { return '[redacted media URL]'; }
-    });
+export function printable(text: string): string {
+    return withoutQueries(withoutAddresses(text)
+        .replace(LINK_READER_TEXT, (_, tag: string, rest: string) => `${tag} ${knownReason(rest)}`));
+}
+
+/** Without the proxy, and with only the origin of each link. */
+function withoutAddresses(text: string): string {
+    const settings = proxySettings();
+    const cut = settings.reduce((rest, setting) => rest.split(setting).join('<proxy>'), text)
+        .replace(/https?:\/\/[^\s"<>]+/gi, value => {
+            try { return new URL(value).origin; }
+            catch { return '[redacted media URL]'; }
+        });
+    // After the links are cut: a link to the host of the proxy must not keep its path
+    return settings.reduce(withoutProxyParts, cut);
+}
+
+// The readers that make the id of a video from its link: the text after the last slash, decoded,
+// with the query and the fragment. With a slash in the query, the id is the end of a secret, and
+// nothing in it shows that. It stands before the reason, and it can hold a colon or a line break.
+// So nothing of their text is shown but the words that we know: a form that we missed then hides
+// a detail, and shows no secret. `[info]` prints the same id.
+const LINK_READERS = ['Generic', 'HTML5MediaEmbed'];
+const LINK_READER_TEXT = /(\[(?:generic|html5|info)\]) ((?:(?!\n(?:ERROR|WARNING|\[))[\s\S])*)/gi;
+
+const REASON_NOT_SHOWN = 'reason not shown';
+const KNOWN_WORDS = [
+    REASON_NOT_SHOWN,
+    // What yt-dlp could not do
+    'Unable to download webpage', 'Unable to download JSON metadata', 'Unable to download', 'Unable to extract', 'Unable to connect to proxy',
+    'Tunnel connection failed: 407', 'CONNECT tunnel failed, response 407',
+    'Failed to download m3u8 information', 'Failed to download MPD manifest', 'Failed to parse JSON', 'No video formats found',
+    'Requested format is not available', 'is not a valid URL', 'Response data has no m3u header',
+    'Falling back on generic information extractor', 'Downloading webpage', 'Extracting URL', 'Following redirect',
+    // What the site answered
+    'This video is DRM protected', 'This video is not available from your location due to geo restriction',
+    'caused by Cloudflare anti-bot challenge', 'Access to this webpage has been blocked',
+    // What the network answered
+    'Failed to resolve', 'Could not resolve proxy', 'Could not resolve host', 'Name or service not known', 'Temporary failure in name resolution',
+    'Failed to connect', 'Failed to establish a new connection', 'Connection refused', 'Connection reset by peer', 'Connection aborted',
+    'Remote end closed connection without response', 'Network is unreachable', 'No route to host', 'timed out', 'IncompleteRead',
+    'certificate verify failed', 'Too many redirects',
+];
+const HTTP_ERROR = /^HTTP Error (\d{3})/i;
+
+/** The words of the text that we know, in their order. */
+function knownReason(text: string): string {
+    // The words of the permanent classes are known too, so a cleaned message keeps its class
+    const words = new RegExp([...PERMANENT_ERRORS.map(({ pattern }) => pattern.source), ...KNOWN_WORDS.map(literal), 'HTTP Error \\d{3}'].join('|'), 'gi');
+    const found = new Set<string>();
+    for (const [match] of text.matchAll(words)) {
+        // A class can hold two of the parts, as in `Unable to download webpage: HTTP Error 404`
+        for (const part of match.split(': ')) {
+            const status = HTTP_ERROR.exec(part)?.[1];
+            const name = status && STATUS_CODES[status];
+            found.add(name ? `${part}: ${name}` : part);
+        }
+    }
+    return [...found].slice(0, 8).join(': ') || REASON_NOT_SHOWN;
+}
+
+// The id of another reader is a real one, but it can still hold the query of the link
+const QUERY_IN_ID = /(\[[\w:.+-]+\] (?:(?!: |\[[\w:.+-]+\] )[^?\n])*)\?(?:(?!: )[^\n])*/g;
+const QUERY = /\?[\w.~%-]+=[^\s"'<>]*/g;
+const withoutQueries = (text: string) => text.replace(QUERY_IN_ID, '$1').replace(QUERY, '');
+
+const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** yt-dlp prints the address of a proxy that it cannot reach in parts: `host='H', port=P`, `Failed to connect to H port P`. */
+function withoutProxyParts(text: string, setting: string): string {
+    const address = setting.includes('://') ? setting : `http://${setting}`;
+    if (!URL.canParse(address)) return text;
+    const { hostname, port } = new URL(address);
+    if (!hostname) return text;
+    const host = literal(hostname.replace(/^\[|\]$/g, ''));
+    const user = `(?:(?<![^\\s/@'"])[^\\s/@'"]{1,200}@)?`;
+    const rest = `(?:\\]?:\\d+| port \\d+|(\\\\?['"]), port=\\d+)?`;
+    // A name with a dot or a colon is an address wherever it stands. A host can also be called
+    // `proxy`, so a bare word is one only where an address can stand.
+    const before = /[.:]/.test(hostname) ? `(?<![\\w.:-])`
+        : `(?:(?<=host=\\\\?['"])|(?<=[/@[])|(?<=resolve (?:proxy: |host: |hostname |\\\\?['"]))|(?<=connect to )(?=\\S+ port \\d)|(?<![\\w.:-])(?=\\w+:${port || '\\d+'}\\b))`;
+    return text.replace(new RegExp(`${user}\\[?${before}${host}(?![\\w-]|\\.\\w)${rest}`, 'gi'), '<proxy>$1');
 }
 
 const reasonOf = (text: string): MediaUnsupportedReason => classifyMediaError(new Error(text)).reason;
@@ -250,13 +348,13 @@ function permanentLine(text: string): { line: string; at: number } | undefined {
  * words of the permanent class are on another line, as in an excerpt of ytDlpFailure, that
  * line stays too: the message classifies as the failure does.
  */
-export function mediaErrorMessage(err: unknown): string {
+export function mediaErrorMessage(err: unknown, clean = printable): string {
     const message = (err as Error)?.message ?? String(err);
     const errors = errorLines(message);
-    if (!errors.length) return printable(message);
+    if (!errors.length) return clean(message);
     const kept = errors.join('\n');
     const classLine = reasonOf(kept) === reasonOf(message) ? undefined : permanentLine(message)?.line.trim();
-    return printable(classLine ? `${kept}\n${classLine}` : kept);
+    return clean(classLine ? `${kept}\n${classLine}` : kept);
 }
 
 const MAX_FAILURE_LENGTH = 600;
@@ -323,7 +421,9 @@ export class MediaDownloadError extends Error {
     readonly mediaFailure: MediaFailure;
 
     constructor(cause: unknown, retryable?: boolean) {
-        super(mediaErrorMessage(cause), { cause });
+        // The text of yt-dlp is clean here (see ytDlpFailure), and the server added its own words to
+        // it, as the hint. A second pass of `printable` would take them for words of a link reader.
+        super(mediaErrorMessage(cause, (text) => withoutQueries(withoutAddresses(text))), { cause });
         this.name = 'MediaDownloadError';
         const classified = classifyMediaError(cause);
         this.mediaFailure = {

@@ -210,6 +210,25 @@ ${recordPid('update')} ${HANG}`));
         expect(isAlive(pids('update')[0])).toBe(true);
     }, 20_000);
 
+    it('logs why it failed without the address of the proxy', async () => {
+        const proxy = 'http://user:PROXYPASS@proxy.invalid:1080';
+        vi.stubEnv('YTDLP_PROXY', proxy);
+        vi.stubEnv('YTDLP_AUTO_UPDATE', 'true');
+        vi.stubEnv('LIVESTREAM_DOWNLOAD_MAX_WAIT_MS', '1');
+        vi.stubEnv('LIVESTREAM_DOWNLOAD_POLL_MS', '1');
+        vi.stubEnv('YTDLP_BIN_PATH', writeBinary('yt-dlp', `
+if (process.argv.includes('--update-to')) process.stderr.write('ERROR: Unable to connect to proxy ${proxy}');
+process.exit(1);`));
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+        const { downloadMedia } = await import('../tasks/downloadYTV.js');
+        await downloadMedia('https://www.youtube.com/watch?v=dQw4w9WgXcQ', () => {}).catch(() => {});
+
+        const logged = warn.mock.calls.flat().join('\n');
+        expect(logged).toContain('yt-dlp update check failed (code 1): ERROR: Unable to connect to proxy <proxy>');
+        expect(logged).not.toMatch(/PROXYPASS|proxy\.invalid/);
+    });
+
     it('lets the download go on when no file descriptor is free for the check', () => {
         vi.stubEnv('YTDLP_AUTO_UPDATE', 'true');
         vi.stubEnv('LIVESTREAM_DOWNLOAD_MAX_WAIT_MS', '1');

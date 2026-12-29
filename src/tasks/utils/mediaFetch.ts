@@ -2,8 +2,12 @@ import { fetch as undiciFetch, ProxyAgent, type RequestInit, type Response } fro
 
 /** The residential proxy for media hosts that throttle or block datacenter addresses. */
 export function mediaProxy(): string | undefined {
-    return process.env.YTDLP_PROXY || process.env.HTTP_PROXY || process.env.HTTPS_PROXY || undefined;
+    return proxySettings()[0];
 }
+
+/** Every proxy setting: the update check of yt-dlp reads the environment itself, and can take another one. */
+export const proxySettings = (): string[] =>
+    [process.env.YTDLP_PROXY, process.env.HTTP_PROXY, process.env.HTTPS_PROXY].filter(setting => setting !== undefined && setting !== '') as string[];
 
 // Answers that a residential address can get past. Granicus' CloudFront answers 403
 // "Request blocked" to the task server's datacenter address and serves the same request
