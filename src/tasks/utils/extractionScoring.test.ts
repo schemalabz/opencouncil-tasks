@@ -60,6 +60,34 @@ describe('anchors and per-vote absence', () => {
             anchor: { kind: 'decision_number', agendaItem: null, decisionNumber: '286', phase: null, timing: 'during' } }] });
         expect(scoreAttendanceChanges(label, pinned).outcome).toBe('agree');
     });
+    describe('a page that pins some changes to an item and others to a phase', () => {
+        const item3 = { agendaItemIndex: 3, nonAgendaReason: null };
+        const label: ExtractionLabel['attendanceChanges'] = { stated: true, anchoredBy: 'agenda_item', verified: 'adjudicated', asExtracted: [
+            { name: 'Αχιλλέας Μάζης', type: 'arrival', agendaItem: null, timing: null },
+            { name: 'Παναγιώτης Βαρούχας', type: 'arrival', agendaItem: item3, timing: 'during' },
+            { name: 'Παναγιώτης Βαρούχας', type: 'departure', agendaItem: item3, timing: 'during' },
+        ] };
+        const beforeAgenda = { name: 'Αχιλλέας Μάζης', type: 'arrival' as const, agendaItem: null, timing: null, rawText: '',
+            anchor: { kind: 'phase' as const, agendaItem: null, decisionNumber: null, phase: 'pre_agenda' as const, timing: 'during' as const } };
+        const atItem = (type: 'arrival' | 'departure', agendaItemIndex: number) => {
+            const agendaItem = { agendaItemIndex, nonAgendaReason: null };
+            return { name: 'Παναγιώτης Βαρούχας', type, agendaItem, timing: 'during' as const, rawText: '',
+                anchor: { kind: 'agenda_item' as const, agendaItem, decisionNumber: null, phase: null, timing: 'during' as const } };
+        };
+
+        it('agrees when each change comes back at its own point', () => {
+            expect(scoreAttendanceChanges(label, extraction({ attendanceChanges: [beforeAgenda, atItem('arrival', 3), atItem('departure', 3)] })).outcome).toBe('agree');
+        });
+        it('disagrees when the arrival or the departure of one item is lost', () => {
+            expect(scoreAttendanceChanges(label, extraction({ attendanceChanges: [beforeAgenda, atItem('arrival', 3)] })).outcome).toBe('disagree');
+            expect(scoreAttendanceChanges(label, extraction({ attendanceChanges: [beforeAgenda, atItem('departure', 3)] })).outcome).toBe('disagree');
+        });
+        it('disagrees when a change moves to another item, or a change with no item gets one', () => {
+            expect(scoreAttendanceChanges(label, extraction({ attendanceChanges: [beforeAgenda, atItem('arrival', 3), atItem('departure', 5)] })).outcome).toBe('disagree');
+            expect(scoreAttendanceChanges(label, extraction({ attendanceChanges: [{ ...atItem('arrival', 3), name: 'Αχιλλέας Μάζης' }, atItem('arrival', 3), atItem('departure', 3)] })).outcome).toBe('disagree');
+        });
+    });
+
     it('per-vote absence is scored on its own and ignored by the session changes', () => {
         const label: ExtractionLabel['perVoteAbsence'] = { members: ['Γεώργιος Ρεμούνδος'], verified: true };
         const got = extraction({ attendanceChanges: [{ name: 'Γεώργιος Ρεμούνδος', type: 'absent_for_vote', agendaItem: null, timing: null, rawText: '' }] });
