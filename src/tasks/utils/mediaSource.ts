@@ -1,3 +1,4 @@
+import { errorMessage } from '../../lib/errorMessage.js';
 import { createHash } from 'crypto';
 import { ChildProcessError } from '../../lib/childProcess.js';
 import { mediaProxy } from './mediaFetch.js';
@@ -251,7 +252,7 @@ function permanentLine(text: string): { line: string; at: number } | undefined {
  * line stays too: the message classifies as the failure does.
  */
 export function mediaErrorMessage(err: unknown): string {
-    const message = (err as Error)?.message ?? String(err);
+    const message = err instanceof Error ? errorMessage(err) : ((err as Error)?.message ?? String(err));
     const errors = errorLines(message);
     if (!errors.length) return printable(message);
     const kept = errors.join('\n');
