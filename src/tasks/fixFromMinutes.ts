@@ -1,5 +1,5 @@
 import type { FixFromMinutesRequest, FixFromMinutesResult, RequestOnTranscript } from "../types.js";
-import type { Task } from "./pipeline.js";
+import { defineTask, type RunStep } from "./defineTask.js";
 import { addUsage, formatUsage, NO_USAGE } from "../lib/ai.js";
 import { checkTurns, type CheckOutcome } from "../lib/municipalMinutes/check.js";
 import { correctFromTurns } from "../lib/municipalMinutes/corrections.js";
@@ -49,26 +49,26 @@ export function timedUtterances(transcript: RequestOnTranscript["transcript"]): 
         .sort((a, b) => a.start - b.start);
 }
 
-export async function fixFromMinutesWith(request: FixFromMinutesRequest, onProgress: (stage: string, progress: number) => void, options: FixFromMinutesOptions = {}): Promise<FixFromMinutesResult> {
+type MinutesRunStep = RunStep<'read' | 'check' | 'align' | 'speakers'>;
+
+export async function fixFromMinutesWith(request: FixFromMinutesRequest, step: MinutesRunStep, options: FixFromMinutesOptions = {}): Promise<FixFromMinutesResult> {
     if (!options.pages) checkRequest(request);
     const roster = request.people ?? [];
     let usage = NO_USAGE;
 
-    onProgress("reading the minutes", 0.05);
-    const pages = options.pages ?? await fetchMinutesPages(request.municipalMinutesUrl);
+    const pages = options.pages ?? await step('read', () => fetchMinutesPages(request.municipalMinutesUrl));
     const sections = splitSections(pages);
     const section = pickSection(sections, request.meetingDate, request.sessionNumber);
     console.log(`Minutes: ${pages.length} pages, ${sections.length} section(s); reading ${describeSection(section)}, ${section.stripped} running lines stripped`);
 
-    onProgress("cutting the minutes into turns", 0.15);
     const parsed = parseTurns(section.lines, roster);
     console.log(`Parser: ${parsed.turns.length} turns, ${new Set(parsed.turns.map(t => t.key)).size} labels, ${parsed.rejectedLabels.length} candidate labels rejected`);
     let check: CheckOutcome = { boundaries: parsed.boundaries, added: 0, removed: 0, dropped: 0, failedChunks: 0 };
     if (!options.skipCheck) {
-        const checked = await checkTurns(parsed.section, parsed.boundaries, {
+        const checked = await step('check', count => checkTurns(parsed.section, parsed.boundaries, {
             model: options.checkModel,
-            onChunkDone: (done, total) => onProgress("checking the turns", 0.15 + 0.3 * (done / total)),
-        });
+            onChunkDone: count,
+        }));
         usage = addUsage(usage, checked.usage);
         check = checked.result;
         console.log(`Check: ${check.added} turn starts added, ${check.removed} labels removed, ${check.dropped} answers dropped, ${check.failedChunks} chunk(s) failed`);
@@ -80,20 +80,19 @@ export async function fixFromMinutesWith(request: FixFromMinutesRequest, onProgr
         throw new Error(`only ${Math.round(covered * 100)}% of the minutes falls inside speaker turns (floor ${Math.round(COVERAGE_FLOOR * 100)}%): the document does not read as verbatim minutes`);
     }
 
-    onProgress("aligning the minutes with the transcript", 0.5);
     const utterances = timedUtterances(request.transcript);
-    const matching = matchMinutes(turns, utterances);
+    const { matching, corrections, counts } = await step('align', async () => {
+        const matching = matchMinutes(turns, utterances);
+        return { matching, ...correctFromTurns(turns, utterances, matching) };
+    });
     const alignedTurns = matching.turns.filter(t => t.matched > 0);
     const underGate = alignedTurns.filter(t => !passesGate(t));
     const unmatched = matching.utterances.filter(u => u.matched === 0).length;
     console.log(`Alignment: ${alignedTurns.length}/${turns.length} turns aligned, ${underGate.length} under the verbatim gate, ${unmatched}/${utterances.length} utterances unmatched, ${matching.alignment.unaligned.length} gap(s) left unaligned`);
 
-    onProgress("correcting the transcript", 0.7);
-    const { corrections, counts } = correctFromTurns(turns, utterances, matching);
     console.log(`Corrections: ${counts.substitutions} substitutions, ${counts.insertions} words added and ${counts.deletions} words removed in ${counts.utterancesChanged} utterances; ${counts.insertionsSkipped} words of the minutes and ${counts.deletionsSkipped} words of ours left alone`);
 
-    onProgress("naming the speakers", 0.85);
-    const resolved = await resolveLabels(turns, roster, request.administrativeBodyName || null);
+    const resolved = await step('speakers', () => resolveLabels(turns, roster, request.administrativeBodyName || null));
     usage = addUsage(usage, resolved.usage);
     const opinions = tagOpinions(turns, utterances, matching, resolved.result);
     const speakers = speakersReport(opinions, utterances, turns, resolved.result);
@@ -120,4 +119,9 @@ export async function fixFromMinutesWith(request: FixFromMinutesRequest, onProgr
     };
 }
 
-export const fixFromMinutes: Task<FixFromMinutesRequest, FixFromMinutesResult> = (request, onProgress) => fixFromMinutesWith(request, onProgress);
+export const fixFromMinutes = defineTask({
+    read: { label: 'Read minutes' },
+    check: { label: 'Check turns', unit: 'parts' },
+    align: { label: 'Align and correct' },
+    speakers: { label: 'Name speakers' },
+}, (request: FixFromMinutesRequest, step): Promise<FixFromMinutesResult> => fixFromMinutesWith(request, step));

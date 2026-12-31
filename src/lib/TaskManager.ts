@@ -1,6 +1,7 @@
 import express from 'express';
 import { redactCallbackToken } from './telemetry/redact.js';
 import { randomUUID } from 'node:crypto';
+import type { DefinedTask } from '../tasks/defineTask.js';
 import { Task } from '../tasks/pipeline.js';
 import { TaskUpdate } from '../types.js';
 import { MediaDownloadError } from '../tasks/utils/mediaSource.js';
@@ -201,9 +202,7 @@ export class TaskManager {
             const result = await runWithTaskControl(control, () => runWithTaskTrace(
                 { taskType, version, input, callbackUrl, taskId, traceId: log.traceId },
                 () => task(input, (stage, progressPercent) => {
-                    // Universal cancellation checkpoint: every task reports
-                    // progress, so every task observes cancellation here
-                    // without task-code changes.
+                    // A cancelled task shows its cancel, not the step it was in.
                     if (control.cancel.signal.aborted) {
                         throw new TaskCancelledError(`Task ${taskId} cancelled`);
                     }
@@ -392,7 +391,7 @@ export class TaskManager {
      * This eliminates the need to specify the path twice - the path is auto-derived from the Express route
      */
     public registerTask(
-        task: Task<any, any>,
+        task: DefinedTask<any, any>,
         metadata: Omit<TaskMetadata, 'path'>
     ): express.RequestHandler {
         // Register metadata without path for now; we'll resolve path from Express later

@@ -54,6 +54,7 @@ import { extractDecisionsFromPdfs } from "./utils/extractionPipeline.js";
 import { readDecisionDocument } from "./utils/readDecisionDocument.js";
 import { pollDecisions } from "./pollDecisions.js";
 import { startTask } from "../lib/cancelFixtures.js";
+import { configureSinks, runWithTelemetry } from "../lib/telemetry/telemetry.js";
 
 const mockAiChat = vi.mocked(aiChat);
 const mockReadDecision = vi.mocked(readDecisionDocument);
@@ -1147,6 +1148,36 @@ describe("pollDecisions - linked decision without an ΑΔΑ", () => {
     });
 });
 
+describe("pollDecisions - the metadata of linked decisions", () => {
+    afterEach(() => {
+        configureSinks(null);
+        mockDecision.mockReset();
+    });
+    const linked = (ada?: string) => makeRequest({
+        extract: false,
+        subjects: [{ subjectId: "s1", name: "One", agendaItemIndex: 1, existingDecision: { ada, decisionTitle: "One", pdfUrl: "https://files.example/a.pdf", needsExtraction: true } }],
+    });
+    /** Runs a poll whose lookups take 200 ms, and gives the milliseconds of each recorded "Fetch decisions". */
+    const fetches = async (request: PollDecisionsRequest) => {
+        const took: number[] = [];
+        configureSinks([{ name: "test", onPhaseEnd: (_run, p) => { if (p.name === "Fetch decisions") took.push(Date.parse(p.endedAt!) - Date.parse(p.startedAt)); } }]);
+        mockDecision.mockImplementation(() => new Promise(resolve => { setTimeout(resolve, 200, makeDecision({ ada: "ΑΑΑ1-ΒΒ1", subject: "One" })); }));
+        await runWithTelemetry({ taskType: "pollDecisions", taskVersion: 1, taskId: "t1", env: "development" }, () => pollDecisions(request, noopProgress));
+        return took;
+    };
+
+    it("records the wait for them in the step that asks Diavgeia", async () => {
+        const [search, metadata, ...more] = await fetches(linked("ΑΑΑ1-ΒΒ1"));
+        expect(more).toEqual([]);
+        expect(search).toBeLessThan(150);
+        expect(metadata).toBeGreaterThanOrEqual(150);
+    });
+
+    it("records no second fetch when there is nothing to look up", async () => {
+        expect(await fetches(linked())).toHaveLength(1);
+    });
+});
+
 describe("pollDecisions - a cancel", () => {
     afterEach(() => {
         vi.unstubAllGlobals();
@@ -1168,6 +1199,22 @@ describe("pollDecisions - a cancel", () => {
 
         expect(await task.cancel()).toMatchObject({ status: "cancelled" });
         expect(log.mock.calls.flat().join("\n")).not.toMatch(/lookup .*:/);
+    });
+
+    it("ends as a cancel in the last wait, for the metadata of a linked decision", async () => {
+        vi.spyOn(console, "log").mockImplementation(() => { });
+        vi.spyOn(console, "warn").mockImplementation(() => { });
+        mockSearchAll.mockReturnValue(asyncIter([]));
+        mockDecision.mockImplementation(never);
+        const task = startTask(pollDecisions, makeRequest({
+            extract: false,
+            subjects: [{ subjectId: "s1", name: "One", agendaItemIndex: 1, existingDecision: { ada: "ΑΑΑ1-ΒΒ1", decisionTitle: "One", pdfUrl: "https://files.example/a.pdf", needsExtraction: true } }],
+        }));
+        await vi.waitFor(() => expect(mockDecision).toHaveBeenCalled());
+
+        const ended = await task.cancel();
+        expect(ended).toMatchObject({ status: "cancelled" });
+        expect(ended.result).toBeUndefined();
     });
 
     it("is not a document that cannot be read", async () => {

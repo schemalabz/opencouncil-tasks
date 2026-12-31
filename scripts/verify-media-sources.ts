@@ -13,6 +13,7 @@ import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { TaskCancelledError } from '../src/lib/taskControl.js';
+import { untracked } from '../src/tasks/defineTask.js';
 import { ffmpegPath } from '../src/lib/ffmpegPath.js';
 import { helpers as ytdlpHelpers } from 'ytdlp-nodejs';
 import { getMediaDurationSeconds } from '../src/tasks/utils/mediaOperations.js';
@@ -119,12 +120,12 @@ async function check(name: string, url: string, download: boolean, expected?: bo
         if (download && inspection.supported && (inspection.source.durationSeconds ?? 0) > 600) {
             row.download = 'skipped: sample exceeds ten minutes';
         } else if (download && inspection.supported) {
-            const result = await downloadMedia(url, () => {});
+            const result = await downloadMedia(url);
             const sizeBytes = statSync(result.combined).size;
             const durationSeconds = await getMediaDurationSeconds(result.combined);
             assert(sizeBytes > 0 && durationSeconds > 0, `${name}: empty media`);
             const before = statSync(result.combined).mtimeMs;
-            const cached = await downloadMedia(url, () => {});
+            const cached = await downloadMedia(url);
             assert.equal(cached.combined, result.combined);
             assert.equal(statSync(cached.combined).mtimeMs, before, `${name}: cache not reused`);
             Object.assign(row, { download: 'passed', sizeBytes, durationSeconds, source: result.source, cacheReused: true });
@@ -147,7 +148,7 @@ try {
         await ff(['-f', 'lavfi', '-i', 'color=size=32x32:color=blue', '-frames:v', '1', path.join(fixtures, 'cover.jpg')]);
         await ff(['-i', path.join(fixtures, 'audio.mp3'), '-i', path.join(fixtures, 'cover.jpg'), '-map', '0:a:0', '-map', '1:v:0', '-c', 'copy', '-disposition:v', 'attached_pic', path.join(fixtures, 'audio-cover.mp3')]);
         for (const route of ['/audio.mp3', '/audio-cover.mp3']) {
-            const prepared = await downloadYTV({ url: base + route, normalizeLoudness: true }, () => {});
+            const prepared = await downloadYTV({ url: base + route, normalizeLoudness: true }, untracked);
             try {
                 assert.equal(path.extname(prepared.combined), '.mp3', 'audio-only preparation must preserve an MP3 recording');
                 assert.notEqual(prepared.combined, prepared.audioOnly, 'recording and transcription audio share a path');
@@ -162,14 +163,14 @@ try {
     if (!callbackContract && !updateRace && (!selected || selected.has('webm'))) {
         await ff(['-i', path.join(fixtures, 'fixture.mp4'), '-c:v', 'libvpx-vp9', '-deadline', 'realtime', '-c:a', 'libopus', path.join(fixtures, 'fixture.webm')]);
         const url = base + '/webm-page';
-        const raw = await downloadMedia(url, () => {});
+        const raw = await downloadMedia(url);
         assert.equal(raw.source.kind, 'yt-dlp');
         const probe = JSON.parse((await run(process.env.FFPROBE_PATH || 'ffprobe', ['-v', 'error', '-show_format', '-show_streams', '-of', 'json', raw.combined])).stdout);
         assert(probe.format.format_name.includes('mp4'), 'yt-dlp output is not an MP4 container');
         assert(probe.streams.some((s: { codec_type: string }) => s.codec_type === 'video'));
         assert(probe.streams.some((s: { codec_type: string }) => s.codec_type === 'audio'));
         const mtime = statSync(raw.combined).mtimeMs;
-        const prepared = await downloadYTV({ url, normalizeLoudness: true }, () => {});
+        const prepared = await downloadYTV({ url, normalizeLoudness: true }, untracked);
         assert(await getMediaDurationSeconds(prepared.combined) > 2.9);
         assert(await getMediaDurationSeconds(prepared.audioOnly) > 2.9);
         assert.equal(statSync(raw.combined).mtimeMs, mtime, 'raw MP4 cache changed during preparation');
@@ -183,7 +184,7 @@ try {
         const hash = (file: string) => createHash('sha256').update(readFileSync(file)).digest('hex');
         for (const route of ['/fixture.mp4', '/page']) {
             const url = base + route;
-            const results = await Promise.allSettled([downloadYTV({ url, normalizeLoudness: true }, () => {}), downloadYTV({ url, normalizeLoudness: true }, () => {})]);
+            const results = await Promise.allSettled([downloadYTV({ url, normalizeLoudness: true }, untracked), downloadYTV({ url, normalizeLoudness: true }, untracked)]);
             const [a, b] = results.map(result => {
                 if (result.status === 'rejected') throw result.reason;
                 return result.value;
@@ -192,9 +193,9 @@ try {
             assert.notEqual(a.audioOnly, b.audioOnly, 'tasks share their extracted audio');
             assert.equal(path.basename(a.combined), path.basename(b.combined), 'upload names must stay stable');
             const before = [hash(a.combined), hash(a.audioOnly)];
-            const raw = await downloadMedia(url, () => {});
+            const raw = await downloadMedia(url);
             assert.equal(hash(raw.combined), hash(path.join(fixtures, 'fixture.mp4')), 'preparation mutated the raw cache');
-            const c = await downloadYTV({ url, normalizeLoudness: true }, () => {});
+            const c = await downloadYTV({ url, normalizeLoudness: true }, untracked);
             assert.deepEqual([hash(a.combined), hash(a.audioOnly)], before, 'later preparation changed a prior consumer’s files');
             for (const result of [a, b, c]) {
                 assert.equal(result.mediaRewritten, true, 'fixture must exercise the rewrite');
@@ -209,7 +210,7 @@ try {
             c.cleanup?.();
             const cancelled = await Promise.allSettled([
                 downloadMedia(url, () => { throw new TaskCancelledError(); }),
-                downloadMedia(url, () => {}),
+                downloadMedia(url),
             ]);
             assert.equal(cancelled[0].status, 'rejected');
             if (cancelled[0].status === 'rejected') assert(cancelled[0].reason instanceof TaskCancelledError);
@@ -218,8 +219,8 @@ try {
             reports.push({ name: 'concurrency', route, tasks: 3, isolated: true, rawCacheUnchanged: true });
         }
         const interrupted = await Promise.allSettled([
-            downloadMedia(base + '/concurrent-interrupted.mp4', () => {}),
-            downloadMedia(base + '/concurrent-interrupted.mp4', () => {}),
+            downloadMedia(base + '/concurrent-interrupted.mp4'),
+            downloadMedia(base + '/concurrent-interrupted.mp4'),
         ]);
         assert.equal(interrupted.filter(result => result.status === 'rejected').length, 1);
         const recovered = interrupted.find(result => result.status === 'fulfilled');
@@ -231,7 +232,7 @@ try {
         rmSync(workRoot, { recursive: true, force: true });
         writeFileSync(workRoot, 'simulate an unavailable task workspace');
         try {
-            await assert.rejects(downloadYTV({ url: base + '/fixture.mp4', normalizeLoudness: true }, () => {}), (err: unknown) => {
+            await assert.rejects(downloadYTV({ url: base + '/fixture.mp4', normalizeLoudness: true }, untracked), (err: unknown) => {
                 assert(!(err instanceof MediaDownloadError), 'local preparation was misreported as a source failure');
                 assert.equal((err as NodeJS.ErrnoException).code, 'EEXIST');
                 return true;
@@ -242,12 +243,12 @@ try {
     if (!callbackContract && !updateRace && (!selected || selected.has('interrupted'))) {
         const row: Record<string, unknown> = { name: 'interrupted' };
         try {
-            await assert.rejects(downloadMedia(base + '/interrupted.mp4', () => {}), (err: unknown) => {
+            await assert.rejects(downloadMedia(base + '/interrupted.mp4'), (err: unknown) => {
                 assert(err instanceof MediaDownloadError);
                 assert.equal(err.mediaFailure.retryable, true, 'a disconnected file may succeed on a later bounded retry');
                 return true;
             });
-            const retried = await downloadMedia(base + '/interrupted.mp4', () => {});
+            const retried = await downloadMedia(base + '/interrupted.mp4');
             assert.equal(statSync(retried.combined).size, statSync(path.join(fixtures, 'fixture.mp4')).size, 'partial file reused');
             assert(interruptedTransfers >= 2, 'retry must fetch again');
             row.download = 'passed';
@@ -270,7 +271,7 @@ try {
         process.env.CAPTURE_PAYLOADS = 'false';
         const { TaskManager } = await import('../src/lib/TaskManager.js');
         const manager = new TaskManager(1);
-        await manager.runTaskWithCallback(downloadMedia, 'https://www.youtube.com/watch?v=bad', base + '/task-callback', 'transcribe', 6).completion;
+        await manager.runTaskWithCallback((url: string) => downloadMedia(url), 'https://www.youtube.com/watch?v=bad', base + '/task-callback', 'transcribe', 6).completion;
         const failure = callbacks.at(-1);
         assert.equal(failure.status, 'error');
         assert.equal(failure.error, 'Invalid YouTube video ID');
@@ -278,7 +279,7 @@ try {
             reason: 'unsupported', retryable: false,
             hint: 'Send the URL of a video page, a page that embeds a video player, or a media file.',
         });
-        await manager.runTaskWithCallback(downloadMedia, base + '/fixture.mp4', base + '/task-callback', 'transcribe', 6).completion;
+        await manager.runTaskWithCallback((url: string) => downloadMedia(url), base + '/fixture.mp4', base + '/task-callback', 'transcribe', 6).completion;
         const success = callbacks.at(-1);
         assert.equal(success.status, 'success');
         assert.equal(success.result.source.kind, 'file');
@@ -311,7 +312,7 @@ try {
         }
     }
     if (updateRace) {
-        const downloading = downloadMedia(base + '/page', () => {});
+        const downloading = downloadMedia(base + '/page');
         const deadline = Date.now() + 5000;
         while (!existsSync(path.join(dir, 'updating'))) {
             assert(Date.now() < deadline, 'updater did not start');

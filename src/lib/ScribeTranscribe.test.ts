@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import { scribeWordsToUtterances, scribeResponseToTranscript, ScribeTranscriber, type ScribeWord, type ScribeResponse } from "./ScribeTranscribe.js";
 import { getRunState, runWithRunState } from "./telemetry/context.js";
 import { applyDiarization } from "../tasks/applyDiarization.js";
-import { transcribe } from "../tasks/transcribe.js";
+import { transcribe, type TranscribeArgs } from "../tasks/transcribe.js";
 import { listenerWarnings, startHangingApi, startTask } from "./cancelFixtures.js";
 import { newTaskControl, runWithTaskControl } from "./taskControl.js";
 import type { DiarizationSpeaker, Transcript } from "../types.js";
@@ -244,7 +244,7 @@ describe("pyannote merge over Scribe word timestamps", () => {
         ];
 
         const transcript = scribeResponseToTranscript(response, 35);
-        const merged = await applyDiarization({ diarization, speakers, transcript }, () => { });
+        const merged = await applyDiarization({ diarization, speakers, transcript });
 
         expect(merged.transcription.utterances).toHaveLength(2);
         expect(merged.transcription.utterances[0]).toMatchObject({ text: "Ο κύριος Παπαδόπουλος;", speaker: 1 });
@@ -277,7 +277,7 @@ describe("pyannote merge over Scribe word timestamps", () => {
         ];
 
         const transcript = scribeResponseToTranscript(response, 35);
-        const merged = await applyDiarization({ diarization, speakers, transcript }, () => { });
+        const merged = await applyDiarization({ diarization, speakers, transcript });
 
         expect(merged.transcription.utterances).toHaveLength(2);
         expect(merged.transcription.utterances[1]).toMatchObject({ text: "Ευχαριστώ.", speaker: 2 });
@@ -394,7 +394,7 @@ describe("a cancelled transcription", () => {
         .end(JSON.stringify({ language_code: "ell", language_probability: 1, text: "", words: [], audio_duration_secs: 1 }));
 
     it("ends the task at once, with two requests open and a third in the queue, and sends no other request", async () => {
-        const task = startTask(transcribe, segments("a", SCRIBE_LIMIT + 1));
+        const task = startTask((args: TranscribeArgs) => transcribe(args, () => { }), segments("a", SCRIBE_LIMIT + 1));
         await vi.waitFor(() => expect(api.seen).toHaveLength(SCRIBE_LIMIT));
 
         const last = await task.cancel();
@@ -408,7 +408,7 @@ describe("a cancelled transcription", () => {
     });
 
     it("ends the task at once while the body of an answer arrives", async () => {
-        const task = startTask(transcribe, segments("a", 1));
+        const task = startTask((args: TranscribeArgs) => transcribe(args, () => { }), segments("a", 1));
         await vi.waitFor(() => expect(api.open).toHaveLength(1));
         api.open[0].writeHead(200, { "Content-Type": "application/json" }).write("{");
         await settle();
@@ -419,9 +419,9 @@ describe("a cancelled transcription", () => {
     });
 
     it("leaves the requests of another task alone, and frees its slot for them", async () => {
-        const cancelled = startTask(transcribe, segments("a", 1));
+        const cancelled = startTask((args: TranscribeArgs) => transcribe(args, () => { }), segments("a", 1));
         await vi.waitFor(() => expect(requestsOf("a")).toBe(1));
-        const other = startTask(transcribe, segments("b", 2));
+        const other = startTask((args: TranscribeArgs) => transcribe(args, () => { }), segments("b", 2));
         await vi.waitFor(() => expect(requestsOf("b")).toBe(1));
 
         expect(await cancelled.cancel()).toMatchObject({ status: "cancelled" });
@@ -434,9 +434,9 @@ describe("a cancelled transcription", () => {
     });
 
     it("leaves the queue at once when another task holds every slot", async () => {
-        const other = startTask(transcribe, segments("b", SCRIBE_LIMIT));
+        const other = startTask((args: TranscribeArgs) => transcribe(args, () => { }), segments("b", SCRIBE_LIMIT));
         await vi.waitFor(() => expect(requestsOf("b")).toBe(SCRIBE_LIMIT));
-        const queued = startTask(transcribe, segments("a", 1));
+        const queued = startTask((args: TranscribeArgs) => transcribe(args, () => { }), segments("a", 1));
         await settle();
 
         expect(await queued.cancel()).toMatchObject({ status: "cancelled" });

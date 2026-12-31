@@ -1,4 +1,5 @@
 import { extractAgenda, foldAgendaTitle, processAgenda, type ExtractedSubject } from '../../tasks/processAgenda.js';
+import { untracked } from '../../tasks/defineTask.js';
 import type { ArchivedRun } from '../../lib/telemetry/archiveSink.js';
 import type { AgendaMeetingRecord, ProcessAgendaRequest, ProcessAgendaResult, Subject, TaskWarning } from '../../types.js';
 import { withCallbackUrl } from '../taskRunner.js';
@@ -142,7 +143,7 @@ export const agendaExtraction: Suite<RecordedRunCaseInput, AgendaExtractionOutpu
     replay: { live: ['agenda-extraction*'] },
     request: recordedRequest,
     run: async (_c, ctx) => {
-        const { extracted, warnings, meetingRecord } = await extractAgenda(ctx.request as ProcessAgendaRequest, () => {});
+        const { extracted, warnings, meetingRecord } = await extractAgenda(ctx.request as ProcessAgendaRequest, untracked);
         return { subjects: extracted, warnings, meetingRecord };
     },
     score: scoreAgendaExtraction,

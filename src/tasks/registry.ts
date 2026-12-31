@@ -1,5 +1,5 @@
 import type { TaskMetadata } from '../lib/TaskManager.js';
-import type { Task } from './pipeline.js';
+import type { DefinedTask } from './defineTask.js';
 import { pipeline } from './pipeline.js';
 import { summarize } from './summarize.js';
 import { splitMediaFile } from './splitMediaFile.js';
@@ -11,7 +11,7 @@ import { generateHighlight } from './generateHighlight.js';
 import { pollDecisions } from './pollDecisions.js';
 import { devSlowTask } from './devSlowTask.js';
 
-export type RegisteredTask = { task: Task<any, any>; metadata: Omit<TaskMetadata, 'path'> };
+export type RegisteredTask = { task: DefinedTask<any, any>; metadata: Omit<TaskMetadata, 'path'> };
 
 /**
  * Every task the server exposes, keyed by its endpoint name. The server and the

@@ -50,8 +50,6 @@ router.post('/', upload.single('video'), async (req: express.Request, res: expre
         const [url] = await uploadToSpaces({
             files: [filePath],
             spacesPath: 'council-meeting-videos',
-        }, (stage, progress) => {
-            console.log(`Upload ${videoId}: ${stage} ${progress}%`);
         });
 
         console.log(`Video ${videoId} uploaded to Spaces: ${url}`);

@@ -5,6 +5,8 @@ import http from 'http';
 import type { AddressInfo } from 'net';
 import os from 'os';
 import path from 'path';
+import { untracked } from '../defineTask.js';
+import type { MediaCutRunStep } from './mediaOperations.js';
 import {
   normalizeUtteranceTimestamps,
   getPresetConfig,
@@ -503,9 +505,9 @@ describe('with stand-in ffmpeg and ffprobe binaries', () => {
       ...(await import('./mediaOperations.js')),
       ...(await import('../../lib/cancelFixtures.js')),
     });
-    const split = async (onProgress: (stage: string, percent: number) => void = () => { }) => {
+    const split = async (step: MediaCutRunStep = untracked) => {
       const { splitAndUploadMedia } = await load();
-      return splitAndUploadMedia(MEDIA_URL, 'audio', [{ startTimestamp: 1, endTimestamp: 4 }], 'voiceprints/c/p', onProgress);
+      return splitAndUploadMedia(MEDIA_URL, 'audio', [{ startTimestamp: 1, endTimestamp: 4 }], 'voiceprints/c/p', step);
     };
 
     beforeEach(async () => {
@@ -537,12 +539,12 @@ describe('with stand-in ffmpeg and ffprobe binaries', () => {
       const { startTask } = await load();
       let ended: Promise<any> | undefined;
       let filesAtUpload: string[] = [];
-      const task = startTask((_input: object, onProgress) => split((stage, percent) => {
-        if (stage === 'uploading' && !ended) {
+      const task = startTask((_input: object) => split((key, work) => {
+        if (key === 'upload' && !ended) {
           filesAtUpload = fs.readdirSync(dataDir);
           ended = task.cancel(5_000);
         }
-        onProgress(stage, percent);
+        return work(() => { });
       }), {}, async () => new Response(null, { status: 405 }));
       await task.completion;
 
@@ -571,10 +573,12 @@ describe('with stand-in ffmpeg and ffprobe binaries', () => {
     it('reports the failure of the upload when the clip cannot be removed', async () => {
       putStatus = 403;
       const refuse = () => { throw new Error('EACCES'); };
-      await expect(split((stage) => {
-        if (stage !== 'uploading') return;
-        vi.spyOn(fs, 'unlinkSync').mockImplementation(refuse);
-        vi.spyOn(fs, 'rmSync').mockImplementation(refuse);
+      await expect(split((key, work) => {
+        if (key === 'upload') {
+          vi.spyOn(fs, 'unlinkSync').mockImplementation(refuse);
+          vi.spyOn(fs, 'rmSync').mockImplementation(refuse);
+        }
+        return work(() => { });
       })).rejects.toMatchObject({ statusCode: 403 });
     });
   });

@@ -5,7 +5,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { inspect } from 'node:util';
+import { untracked } from '../tasks/defineTask.js';
+import type { DownloadArgs } from '../tasks/downloadYTV.js';
 import type { Task } from '../tasks/pipeline.js';
+import type { SplitAudioArgs } from '../tasks/splitAudioDiarization.js';
 
 // Real processes, stopped through a real TaskManager: only the callback delivery is a stub.
 
@@ -188,7 +191,7 @@ if (process.argv.includes('-O')) {
 ${recordPid('update')} ${HANG}`));
         const { downloadMedia } = await import('../tasks/downloadYTV.js');
 
-        const took = await cancelWhen(downloadMedia, 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', () => pids('update').length === 1);
+        const took = await cancelWhen((url: string) => downloadMedia(url), 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', () => pids('update').length === 1);
 
         expect(took).toBeLessThan(500);
         expect(isAlive(pids('update')[0])).toBe(true);
@@ -196,7 +199,7 @@ ${recordPid('update')} ${HANG}`));
 
         const { TaskManager } = await load();
         const manager = new TaskManager(1);
-        const { taskId, completion } = manager.runTaskWithCallback(downloadMedia, 'https://www.youtube.com/watch?v=aaaaaaaaaaa', 'http://cb', 'test');
+        const { taskId, completion } = manager.runTaskWithCallback((url: string) => downloadMedia(url), 'https://www.youtube.com/watch?v=aaaaaaaaaaa', 'http://cb', 'test');
         // Long enough for the lookup of a task that nothing holds back
         await new Promise(resolve => setTimeout(resolve, 1_000));
         const lookups = pids('lookup').length;
@@ -222,7 +225,7 @@ process.exit(1);`));
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
         const { downloadMedia } = await import('../tasks/downloadYTV.js');
-        await downloadMedia('https://www.youtube.com/watch?v=dQw4w9WgXcQ', () => {}).catch(() => {});
+        await downloadMedia('https://www.youtube.com/watch?v=dQw4w9WgXcQ').catch(() => {});
 
         const logged = warn.mock.calls.flat().join('\n');
         expect(logged).toContain('yt-dlp update check failed (code 1): ERROR: Unable to connect to proxy <proxy>');
@@ -246,7 +249,7 @@ let free = () => {};
 console.log = message => { if (message === 'Checking for yt-dlp updates...') free = exhaust(); };
 const warnings = [];
 console.warn = message => { warnings.push(message); free(); free = () => {}; };
-await downloadMedia('https://www.youtube.com/watch?v=dQw4w9WgXcQ', () => {}).catch(() => {});
+await downloadMedia('https://www.youtube.com/watch?v=dQw4w9WgXcQ').catch(() => {});
 await new Promise(resolve => setTimeout(resolve, 50));
 process.stdout.write(JSON.stringify(warnings));`);
 
@@ -270,7 +273,7 @@ require('fs').writeFileSync(${JSON.stringify(part)}, 'partial');
 ${recordPid('pid')} ${HANG}`));
         const { downloadMedia } = await import('../tasks/downloadYTV.js');
 
-        const took = await cancelWhen(downloadMedia, 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', () => pids('pid').length === 1);
+        const took = await cancelWhen((url: string) => downloadMedia(url), 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', () => pids('pid').length === 1);
 
         expect(took).toBeLessThan(3_000);
         expect(pids('pid')).toHaveLength(1);
@@ -290,8 +293,9 @@ if (process.argv.includes('-O')) {
 ${recordPid('pid')} process.exit(1);`));
         const { downloadMedia } = await import('../tasks/downloadYTV.js');
 
-        const took = await cancelWhen(downloadMedia, 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
-            () => callbacks.some(c => (c as { stage?: string }).stage === 'waiting-for-vod'));
+        const steps: string[] = [];
+        const download = (url: string) => downloadMedia(url, (key, work) => { steps.push(key); return work(() => { }); });
+        const took = await cancelWhen(download, 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', () => steps.includes('wait'));
 
         expect(took).toBeLessThan(3_000);
         expect(pids('pid')).toHaveLength(1);
@@ -314,7 +318,7 @@ if (output !== '-') require('fs').writeFileSync(output, 'partial');
 ${recordPid('pid')} ${HANG}`));
         const { downloadYTV } = await import('../tasks/downloadYTV.js');
 
-        const took = await cancelWhen(downloadYTV, { url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', normalizeLoudness }, () => pids('pid').length === 1);
+        const took = await cancelWhen((args: DownloadArgs) => downloadYTV(args, untracked), { url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', normalizeLoudness }, () => pids('pid').length === 1);
 
         expect(took).toBeLessThan(3_000);
         expect(pids('pid')).toHaveLength(1);
@@ -330,7 +334,7 @@ ${recordPid('pid')} ${HANG}`));
         const { splitAudioDiarization } = await import('../tasks/splitAudioDiarization.js');
         const diarization = [{ start: 0, end: 50, speaker: 'A' }, { start: 60, end: 100, speaker: 'B' }];
 
-        const took = await cancelWhen(splitAudioDiarization, { file: path.join(dir, 'audio.mp3'), diarization, maxDuration: 70 }, () => pids('pid').length === 1);
+        const took = await cancelWhen((args: SplitAudioArgs) => splitAudioDiarization(args), { file: path.join(dir, 'audio.mp3'), diarization, maxDuration: 70 }, () => pids('pid').length === 1);
 
         // The first retry waits for 2 s
         expect(took).toBeLessThan(1_500);

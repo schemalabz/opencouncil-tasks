@@ -1,4 +1,4 @@
-import { Task } from "./pipeline.js";
+import { untracked, type Count, type RunStep } from "./defineTask.js";
 import dotenv from "dotenv";
 import path from "path";
 import fs from "fs";
@@ -34,7 +34,7 @@ const ytdlpBinary = () => YTDLP_BIN_PATH || ytdlpHelpers.findYtdlpBinary() || 'y
  * so the expensive loudnorm/extract passes only run once, after the download is confirmed
  * complete.
  */
-const downloadVideoOnce = async (source: MediaSource, onProgress: ProgressFn): Promise<RawVideo> => {
+const downloadVideoOnce = async (source: MediaSource, count: Count): Promise<RawVideo> => {
     const outputDir = process.env.DATA_DIR || "./data";
     if (!fs.existsSync(outputDir)) {
         fs.mkdirSync(outputDir, { recursive: true });
@@ -70,7 +70,7 @@ const downloadVideoOnce = async (source: MediaSource, onProgress: ProgressFn): P
     const needsDownload = !fs.existsSync(videoOutputPath);
 
     if (needsDownload && usesYtDlp) {
-        finalVideoPath = await downloadWithYtDlp(source.url, videoOutputPath, videoId, onProgress);
+        finalVideoPath = await downloadWithYtDlp(source.url, videoOutputPath, videoId, count);
     } else if (needsDownload) {
         await downloadUrl(source.url, videoOutputPath);
         finalVideoPath = videoOutputPath;
@@ -85,7 +85,8 @@ const downloadVideoOnce = async (source: MediaSource, onProgress: ProgressFn): P
     return { combined: finalVideoPath };
 }
 
-type ProgressFn = (stage: string, progressPercent: number) => void;
+/** The steps of a download: `wait` runs between two attempts at a source that is not ready or refuses us. */
+export type MediaRunStep = RunStep<'wait' | 'download' | 'prepare'>;
 
 /** A downloaded raw video file, before preparation (loudnorm, video start shift) and audio extraction. */
 export interface RawVideo {
@@ -122,7 +123,7 @@ export interface VideoInfo {
 
 export interface CompleteDownloadDeps {
     /** One raw video download attempt (no audio processing). */
-    download: (url: string, onProgress: ProgressFn) => Promise<RawVideo>;
+    download: (url: string, count: Count) => Promise<RawVideo>;
     /** The video's reported duration and live status; `{}` when the source reports nothing. */
     getInfo: (url: string) => Promise<VideoInfo>;
     /** Measured duration of a downloaded media file (ffprobe), in seconds. */
@@ -171,7 +172,7 @@ export async function downloadUntilComplete(
     url: string,
     deps: CompleteDownloadDeps,
     config: CompleteDownloadConfig,
-    onProgress: ProgressFn,
+    step: MediaRunStep = untracked,
 ): Promise<RawVideo> {
     const start = deps.now();
     const shownUrl = loggableUrl(url);
@@ -203,7 +204,7 @@ export async function downloadUntilComplete(
     console.log(`[download-complete] ${shownUrl}: waiting up to ${Math.round(config.maxWaitMs / 60_000)}min for a complete recording ` +
         `(poll ${Math.round(config.pollIntervalMs / 1000)}s, ratio ${config.completenessRatio}, floor ${config.minShortfallSeconds}s)`);
 
-    while (true) {
+    const attemptDownload = async (count: Count): Promise<{ complete?: RawVideo; botChecked?: boolean }> => {
         attempt++;
         // Any request of the attempt can meet the bot check: the lookup, a sample or the download.
         let botChecked = false;
@@ -256,19 +257,19 @@ export async function downloadUntilComplete(
         }, config.pollIntervalMs);
         sampler.unref?.();
         try {
-            const result = await deps.download(url, onProgress);
+            const result = await deps.download(url, count);
             const expected = lastKnownDurationSec;
             if (expected === undefined) {
                 // Nothing to verify against — don't probe at all: a valid recording whose
                 // container reports no duration must not fail the task (pre-retry behavior).
                 console.log(`[download-complete] ${shownUrl}: accepted on attempt ${attempt} after ${elapsedMin()}min (no reported duration to verify against)`);
-                return result;
+                return { complete: result };
             }
             const actual = await deps.probeDurationSeconds(result.combined);
             if (isComplete(actual, expected, config)) {
                 console.log(`[download-complete] ${shownUrl}: complete on attempt ${attempt} after ${elapsedMin()}min ` +
                     `(got ${Math.round(actual)}s of ~${Math.round(expected)}s)`);
-                return result;
+                return { complete: result };
             }
             lastReason = `incomplete recording: got ${Math.round(actual)}s of ~${Math.round(expected)}s` +
                 ` (${Math.round((actual / expected) * 100)}%)`;
@@ -284,6 +285,12 @@ export async function downloadUntilComplete(
         } finally {
             clearInterval(sampler);
         }
+        return { botChecked };
+    };
+
+    while (true) {
+        const { complete, botChecked } = await step('download', attemptDownload);
+        if (complete) return complete;
 
         console.warn(`[download-complete] ${shownUrl}: attempt ${attempt} at ${elapsedMin()}min — ${lastReason}`);
         // Drop any partial so the next attempt re-downloads instead of reusing it.
@@ -294,16 +301,16 @@ export async function downloadUntilComplete(
             ? Math.max(config.pollIntervalMs, config.botCheckBackoffMs * 2 ** (botChecksInARow - 1))
             : config.pollIntervalMs;
         if (deps.now() + waitMs >= deadline) break;
-        // Progress reflects how far into the wait we are (surfaces in the TaskStatus stage/percent).
-        const reportWait = () =>
-            onProgress("waiting-for-vod", Math.min(99, Math.round(((deps.now() - start) / config.maxWaitMs) * 100)));
-        reportWait();
-        // onProgress throws when the task is cancelled. Slept in slices, a long backoff does not
-        // keep a cancelled task's worker slot and media cache lock.
-        for (let left = waitMs; left > 0; left -= config.pollIntervalMs) {
-            await deps.sleep(Math.min(left, config.pollIntervalMs));
-            reportWait();
-        }
+        await step('wait', async count => {
+            const countWait = () => count(deps.now() - start, config.maxWaitMs);
+            countWait();
+            // The count throws when the task is cancelled. Slept in slices, a long backoff does not
+            // keep a cancelled task's worker slot and media cache lock.
+            for (let left = waitMs; left > 0; left -= config.pollIntervalMs) {
+                await deps.sleep(Math.min(left, config.pollIntervalMs));
+                countWait();
+            }
+        });
     }
 
     throw new Error(
@@ -520,7 +527,7 @@ async function acquireMediaCache(key: string): Promise<() => void> {
     return leave;
 }
 
-async function acquireDownload(youtubeUrl: string, onProgress: ProgressFn, taskLocal: boolean): Promise<RawVideo & { source: MediaSourceInfo }> {
+async function acquireDownload(youtubeUrl: string, step: MediaRunStep, taskLocal: boolean): Promise<RawVideo & { source: MediaSourceInfo }> {
     let resolved: MediaSource | undefined;
     let release: (() => void) | undefined;
     let rawDownloadComplete = false;
@@ -530,13 +537,13 @@ async function acquireDownload(youtubeUrl: string, onProgress: ProgressFn, taskL
         const { combined } = await downloadUntilComplete(
             youtubeUrl,
             {
-                download: async (_url, progress) => {
+                download: async (_url, count) => {
                     const key = source.cacheKey();
                     if (key && !release) {
                         release = await acquireMediaCache(path.resolve(process.env.DATA_DIR || './data', key));
-                        progress('downloading', 0);
+                        throwIfCancelled();
                     }
-                    return downloadVideoOnce(source, progress);
+                    return downloadVideoOnce(source, count);
                 },
                 getInfo: async () => {
                     const info = await source.lookup();
@@ -551,7 +558,7 @@ async function acquireDownload(youtubeUrl: string, onProgress: ProgressFn, taskL
                 now: () => Date.now(),
             },
             completeDownloadConfig(),
-            onProgress,
+            step,
         );
         rawDownloadComplete = true;
 
@@ -562,7 +569,7 @@ async function acquireDownload(youtubeUrl: string, onProgress: ProgressFn, taskL
         try {
             const local = path.join(workDir, path.basename(combined));
             // A copy, never a hard link: preparation must not change the raw cache.
-            await fs.promises.copyFile(combined, local, fs.constants.COPYFILE_FICLONE);
+            await step('prepare', () => fs.promises.copyFile(combined, local, fs.constants.COPYFILE_FICLONE));
             return { combined: local, source: source.sourceInfo() };
         } catch (err) {
             removeWorkDirectory(workDir);
@@ -580,18 +587,20 @@ async function acquireDownload(youtubeUrl: string, onProgress: ProgressFn, taskL
 }
 
 /** Download and verify raw media, retaining stable cache paths for CLI verification. */
-export const downloadMedia: Task<string, RawVideo & { source: MediaSourceInfo }> =
-    (url, onProgress) => acquireDownload(url, onProgress, false);
+export const downloadMedia = (url: string, step: MediaRunStep = untracked): Promise<RawVideo & { source: MediaSourceInfo }> =>
+    acquireDownload(url, step, false);
 
-export const downloadYTV: Task<DownloadArgs, DownloadedMedia> = async ({ url: youtubeUrl, normalizeLoudness }, onProgress) => {
-    const { combined, source } = await acquireDownload(youtubeUrl, onProgress, true);
+export const downloadYTV = async ({ url: youtubeUrl, normalizeLoudness }: DownloadArgs, step: MediaRunStep): Promise<DownloadedMedia> => {
+    const { combined, source } = await acquireDownload(youtubeUrl, step, true);
     const cleanup = () => removeWorkDirectory(path.dirname(combined));
     try {
-        const prepared = await prepareMedia(combined, { normalizeLoudness });
-        const stem = path.basename(prepared.combined, path.extname(prepared.combined));
-        const audioOnly = path.join(path.dirname(combined), `${stem}${path.extname(prepared.combined) === '.mp3' ? '_audio' : ''}.mp3`);
-        await extractSoundFromMP4(prepared.combined, audioOnly);
-        return { audioOnly, ...prepared, source, cleanup };
+        return await step('prepare', async () => {
+            const prepared = await prepareMedia(combined, { normalizeLoudness });
+            const stem = path.basename(prepared.combined, path.extname(prepared.combined));
+            const audioOnly = path.join(path.dirname(combined), `${stem}${path.extname(prepared.combined) === '.mp3' ? '_audio' : ''}.mp3`);
+            await extractSoundFromMP4(prepared.combined, audioOnly);
+            return { audioOnly, ...prepared, source, cleanup };
+        });
     } catch (err) {
         cleanup();
         throw err;
@@ -1118,7 +1127,7 @@ async function downloadWithYtDlp(
     youtubeUrl: string,
     outputPath: string,
     videoId: string,
-    onProgress?: (...args: any[]) => void
+    count: Count
 ) {
     // Try to update yt-dlp before downloading
     await updateYtDlp();
@@ -1138,19 +1147,19 @@ async function downloadWithYtDlp(
     let lastProgressLog = 0;
     const reportProgress = (output: string) => {
         const p = ytdlpHelpers.stringToProgress(output);
-        if (!p || !onProgress || !(p.total > 0)) return;
+        if (!p || !(p.total > 0)) return;
         const pct = (p.downloaded / p.total) * 100;
         const now = Date.now();
         if (now - lastProgressLog >= 15_000) {
             lastProgressLog = now;
             console.log(`[yt-dlp] ${videoId}: ${pct.toFixed(0)}% (${formatBytes(p.downloaded)} / ${formatBytes(p.total)})`);
         }
-        // onProgress may throw TaskCancelledError (universal cancellation checkpoint).
+        // count throws TaskCancelledError in a cancelled task.
         // Swallow it here: this callback runs inside a stdout 'data' event handler and a
         // synchronous throw would be an uncaught exception. The same cancel stops the
         // process, and the run rejects.
         try {
-            onProgress('yt-dlp', pct);
+            count(p.downloaded, p.total);
         } catch {
             // intentionally swallowed — see comment above
         }

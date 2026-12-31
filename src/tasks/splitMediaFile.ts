@@ -1,31 +1,25 @@
 import { createMuxAsset } from "../lib/mux.js";
 import { SplitMediaFileRequest, SplitMediaFileResult } from "../types.js";
-import { Task } from "./pipeline.js";
+import { defineTask, untracked } from "./defineTask.js";
 import { splitAndUploadMedia } from "./utils/mediaOperations.js";
 
-export const splitMediaFile: Task<
-  SplitMediaFileRequest,
-  SplitMediaFileResult
-> = async (request, onProgress) => {
+export const splitMediaFile = defineTask({
+  cut: { label: 'Cut parts', unit: 'parts' },
+}, (request: SplitMediaFileRequest, step): Promise<SplitMediaFileResult> => step('cut', async count => {
   const { url, type, parts } = request;
 
   const results: SplitMediaFileResult["parts"] = [];
 
   for (let i = 0; i < parts.length; i++) {
     const part = parts[i];
-    const partProgress = (current) => {
-      onProgress(
-        `processing part ${i + 1}/${parts.length}`,
-        (i / parts.length) * 100 + current / parts.length
-      );
-    };
+    count(i, parts.length);
 
     const result = await splitAndUploadMedia(
       url,
       type,
       part.segments,
       `${type}-parts`,
-      partProgress
+      untracked
     );
 
     const partResult: SplitMediaFileResult["parts"][0] = {
@@ -47,7 +41,5 @@ export const splitMediaFile: Task<
     results.push(partResult);
   }
 
-  onProgress(`processing complete`, 100);
-
   return { parts: results };
-};
+}));

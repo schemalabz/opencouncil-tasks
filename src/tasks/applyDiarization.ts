@@ -1,4 +1,3 @@
-import { Task } from "./pipeline.js";
 import { Diarization, Transcript, TranscriptWithSpeakerIdentification, DiarizationSpeaker } from "../types.js";
 import { Utterance } from "../types.js";
 import { DiarizationManager } from "../lib/DiarizationManager.js";
@@ -10,7 +9,7 @@ import { DiarizationManager } from "../lib/DiarizationManager.js";
  * processed data sources (diarization and transcription) that
  * may have slight timing differences.
  */
-export const applyDiarization: Task<{ diarization: Diarization, speakers: DiarizationSpeaker[], transcript: Transcript }, TranscriptWithSpeakerIdentification> = async ({ diarization, speakers, transcript }, onProgress) => {
+export const applyDiarization = async ({ diarization, speakers, transcript }: { diarization: Diarization, speakers: DiarizationSpeaker[], transcript: Transcript }): Promise<TranscriptWithSpeakerIdentification> => {
     const diarizationManager = new DiarizationManager(diarization, speakers);
 
     console.log(`Last utterance ends at ${formatTime(transcript.transcription.utterances[transcript.transcription.utterances.length - 1].end)}`);

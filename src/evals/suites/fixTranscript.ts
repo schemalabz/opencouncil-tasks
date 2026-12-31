@@ -90,7 +90,7 @@ export const fixTranscriptSuite: Suite<RecordedRunCaseInput, FixTranscriptOutput
     request: recordedRequest,
     run: async (_c, ctx) => {
         const request = ctx.request as FixTranscriptRequest;
-        const { result } = await correctTranscript(request);
+        const { result } = await correctTranscript(request, () => { });
         const texts = Object.fromEntries(applyCorrections(request.transcript, result).flatMap(s => s.utterances.map(u => [u.utteranceId, u.text])));
         return { texts, updated: result.length };
     },

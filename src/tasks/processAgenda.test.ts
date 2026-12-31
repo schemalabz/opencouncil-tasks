@@ -24,6 +24,7 @@ import {
     AGENDA_EXTRACTION_SCHEMA,
     type ExtractedSubject,
 } from "./processAgenda.js";
+import { untracked } from "./defineTask.js";
 import { AGENDA_ITEM_TITLE_RULES } from "../lib/agendaItemTitle.js";
 import { enrichSubjectData } from "../lib/subjectEnrichment.js";
 import { aiChat, type ResultWithUsage } from "../lib/ai.js";
@@ -231,7 +232,7 @@ describe("extractAgendaSubjects", () => {
             cityName: "Αθήνα",
             cityLanguage: "el",
             date: "2026-09-05",
-        }, () => { });
+        }, untracked);
 
         // The two sections (3, 7) are renumbered to 1, 2 in order of appearance.
         expect(extraction.extracted.map(s => [s.name, s.agendaSectionIndex, s.agendaItemIndex])).toEqual([

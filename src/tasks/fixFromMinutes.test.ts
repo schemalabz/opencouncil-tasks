@@ -5,6 +5,7 @@ vi.mock("../lib/ai.js", async importOriginal => ({ ...(await importOriginal<type
 
 import { NO_USAGE } from "../lib/ai.js";
 import { checkRequest, fixFromMinutesWith, timedUtterances } from "./fixFromMinutes.js";
+import { untracked } from "./defineTask.js";
 import type { FixFromMinutesRequest } from "../types.js";
 import type { MinutesPage } from "../lib/municipalMinutes/read.js";
 
@@ -78,7 +79,7 @@ describe("fixFromMinutes", () => {
             return { result: { matches: [] }, usage: NO_USAGE };
         });
         const progress: string[] = [];
-        const result = await fixFromMinutesWith(request, stage => progress.push(stage), { pages });
+        const result = await fixFromMinutesWith(request, (key, work) => { progress.push(key); return work(() => {}); }, { pages });
 
         expect(result.updateUtterances.map(u => u.utteranceId).sort()).toEqual(["u2", "u3"]);
         expect(result.updateUtterances.find(u => u.utteranceId === "u2")).toMatchObject({ markUncertain: false, source: { page: 2, label: "ΠΡΟΕΔΡΟΣ", turnIndex: 0 } });
@@ -95,21 +96,21 @@ describe("fixFromMinutes", () => {
         expect(result.report.alignment).toEqual({ turns: 3, alignedTurns: 3, turnsUnderGate: 0, utterancesUnmatched: 0 });
         expect(result.report.corrections).toEqual({ utterancesChanged: 2, substitutions: 2, insertions: 0, deletions: 0, insertionsSkipped: 0, deletionsSkipped: 0 });
         expect(result.report.speakers).toEqual({ actionable: 2, contested: [], disagreements: [], unresolvedLabels: [] });
-        expect(progress).toContain("checking the turns");
+        expect(progress).toEqual(["check", "align", "speakers"]);
         expect(mockAiChat).toHaveBeenCalledWith(expect.objectContaining({ label: "minutes-turn-check:1/1", model: "claude-haiku-5-5" }));
     });
 
     it("fails before any model call when the document holds no section for the meeting", async () => {
         mockAiChat.mockClear();
-        await expect(fixFromMinutesWith({ ...request, meetingDate: "2025-11-03" }, () => {}, { pages })).rejects.toThrow(/no section of the minutes matches the meeting of 2025-11-03, session 27/);
+        await expect(fixFromMinutesWith({ ...request, meetingDate: "2025-11-03" }, untracked, { pages })).rejects.toThrow(/no section of the minutes matches the meeting of 2025-11-03, session 27/);
         expect(mockAiChat).not.toHaveBeenCalled();
     });
 
     it("fails when too little of the document falls inside speaker turns", async () => {
         const noLabels: MinutesPage[] = [{ page: 1, lines: ["27ης ΣΥΝΕΔΡΙΑΣΗΣ 20/10/2025", words(200, 9), words(200, 8)] }];
-        await expect(fixFromMinutesWith(request, () => {}, { pages: noLabels, skipCheck: true })).rejects.toThrow(/0% of the minutes falls inside speaker turns/);
+        await expect(fixFromMinutesWith(request, untracked, { pages: noLabels, skipCheck: true })).rejects.toThrow(/0% of the minutes falls inside speaker turns/);
         const front: MinutesPage[] = [{ page: 1, lines: ["27ης ΣΥΝΕΔΡΙΑΣΗΣ 20/10/2025", words(300, 9), `ΠΡΟΕΔΡΟΣ: ${minutesChair}`] }];
-        await expect(fixFromMinutesWith(request, () => {}, { pages: front, skipCheck: true })).rejects.toThrow(/falls inside speaker turns \(floor 80%\)/);
+        await expect(fixFromMinutesWith(request, untracked, { pages: front, skipCheck: true })).rejects.toThrow(/falls inside speaker turns \(floor 80%\)/);
     });
 
     it("reports the section it read when the document holds several meetings, and the check chunks that failed", async () => {
@@ -119,15 +120,15 @@ describe("fixFromMinutes", () => {
             { page: 2, lines: ["27ης ΣΥΝΕΔΡΙΑΣΗΣ 20/10/2025", `ΠΡΟΕΔΡΟΣ: ${minutesChair}`] },
             { page: 3, lines: ["ΠΡΟΕΔΡΟΣ: Ευχαριστώ."] },
         ];
-        const result = await fixFromMinutesWith(request, () => {}, { pages: several });
+        const result = await fixFromMinutesWith(request, untracked, { pages: several });
         expect(result.report.document).toMatchObject({ section: { page: 2, pages: 2 }, checkAdded: 0, checkRemoved: 0, checkDropped: 0, checkFailedChunks: 1 });
     });
 
     it("gives no speaker hints at all without a roster or without speaker tags", async () => {
-        const noRoster = await fixFromMinutesWith({ ...request, people: [] }, () => {}, { pages, skipCheck: true });
+        const noRoster = await fixFromMinutesWith({ ...request, people: [] }, untracked, { pages, skipCheck: true });
         expect(noRoster.speakerHints).toBeUndefined();
         expect(noRoster.updateUtterances).toHaveLength(2);
-        const noTags = await fixFromMinutesWith({ ...request, transcript: request.transcript.map(s => ({ ...s, speakerTagId: undefined })) }, () => {}, { pages, skipCheck: true });
+        const noTags = await fixFromMinutesWith({ ...request, transcript: request.transcript.map(s => ({ ...s, speakerTagId: undefined })) }, untracked, { pages, skipCheck: true });
         expect(noTags.speakerHints).toBeUndefined();
     });
 });

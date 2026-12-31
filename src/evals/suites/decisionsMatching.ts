@@ -1,4 +1,5 @@
 import { gatherMeetingCandidates, resolveMeetingDecisions, type WindowRequest } from '../../tasks/pollDecisions.js';
+import { untracked } from '../../tasks/defineTask.js';
 import type { PollDecisionsRequest } from '../../types.js';
 import { assignSplit } from '../cases/caseStore.js';
 import type { Case, Expected, FieldOutcome, ResultRow } from '../types.js';
@@ -149,7 +150,7 @@ export const decisionsMatching: Suite<MatchingInput, MatchingOutput> = {
     labels: ['decision-resolver', 'protocol-gap-resolver'],
     replay: { live: ['decision-resolver', 'protocol-gap-resolver'], onMiss: 'live' },
     run: async c => {
-        const { decisions, partition } = await gatherMeetingCandidates(c.input, quiet);
+        const { decisions, partition } = await gatherMeetingCandidates(c.input, quiet, untracked);
         const outcome = await resolveMeetingDecisions({
             subjects: c.input.subjects,
             inMeeting: partition.inMeeting.map(r => r.decision),

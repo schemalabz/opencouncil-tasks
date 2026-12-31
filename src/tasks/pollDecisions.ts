@@ -3,7 +3,7 @@ import { parseDiavgeiaUnitScopes, formatDiavgeiaUnitScope } from './utils/diavge
 import type { Decision } from '@schemalabs/diavgeia-cli';
 import Anthropic from '@anthropic-ai/sdk';
 import { PollDecisionsRequest, PollDecisionsResult } from "../types.js";
-import { Task } from "./pipeline.js";
+import { defineTask, type Count, type RunStep } from "./defineTask.js";
 import { aiChat, addUsage, NO_USAGE, toTaskTokenUsage } from "../lib/ai.js";
 import { extractDecisionsFromPdfs, ExtractionSubject } from "./utils/extractionPipeline.js";
 import { computeSimilarityMatrix, buildCandidatePool, buildResolverPrompt, processResolverOutput, decisionPdfUrl } from './utils/resolverMatchDecisions.js';
@@ -198,7 +198,6 @@ export interface ResolveInput {
     fallback: Decision[];
     diavgeiaUid: string;
     log: (...args: unknown[]) => void;
-    onProgress?: (status: string, percent: number) => void;
 }
 
 export interface ResolveOutcome {
@@ -218,7 +217,6 @@ export interface ResolveOutcome {
  */
 export async function resolveMeetingDecisions(input: ResolveInput): Promise<ResolveOutcome> {
     const { subjects, inMeeting, fallback, diavgeiaUid, log } = input;
-    const onProgress = input.onProgress ?? (() => {});
 
     const subjectLookup = new Map(subjects.map(s => [s.subjectId, s]));
     const linkedSubjects = subjects.filter(s => s.existingDecision);
@@ -242,7 +240,6 @@ export async function resolveMeetingDecisions(input: ResolveInput): Promise<Reso
     }
 
     // Step 2: Compute text similarity signals
-    onProgress("computing signals", 15);
     const similarityMatrix = computeSimilarityMatrix(
         unlinkedSubjects.map(s => ({ subjectId: s.subjectId, name: s.name })),
         pooledDecisions,
@@ -295,7 +292,6 @@ export async function resolveMeetingDecisions(input: ResolveInput): Promise<Reso
     ];
 
     // Step 4: Single resolver LLM call
-    onProgress("resolver matching", 30);
     const resolverPrompt = buildResolverPrompt({
         subjects: unlinkedSubjects.map(s => ({
             subjectId: s.subjectId,
@@ -485,18 +481,8 @@ export interface MeetingCandidates {
     query: { fromDate: string; toDate: string; scopes: string[] };
 }
 
-/**
- * Fetches a meeting's decision window from Diavgeia, reads each document's own
- * statement of its session (phase 0) and partitions them. Exported so the
- * matching evaluation fetches and reads exactly as a poll does.
- */
-export async function gatherMeetingCandidates(
-    request: WindowRequest,
-    log: (...args: unknown[]) => void,
-    onProgress: (status: string, percent: number) => void = () => {},
-): Promise<MeetingCandidates> {
-    onProgress("fetching decisions", 5);
-
+/** The decisions of a meeting's window on Diavgeia, with the typed ΑΔΑ values and the known candidates outside it. */
+async function fetchWindowDecisions(request: WindowRequest, log: (...args: unknown[]) => void) {
     // Date range: from the request's derived window when present, else the
     // legacy 45 days after the meeting date.
     const meetingDate = new Date(request.meetingDate);
@@ -594,15 +580,30 @@ export async function gatherMeetingCandidates(
         log(`Fetched ${added} of ${outsideWindow.length} candidate(s) of this meeting outside the window`);
     }
 
+    return { decisions, lookups, query: { fromDate, toDate, scopes: scopeLabels } };
+}
+
+/**
+ * Fetches a meeting's decision window from Diavgeia, reads each document's own
+ * statement of its session (phase 0) and partitions them. Exported so the
+ * matching evaluation fetches and reads exactly as a poll does.
+ */
+export async function gatherMeetingCandidates(
+    request: WindowRequest,
+    log: (...args: unknown[]) => void,
+    step: RunStep<'fetch' | 'read'>,
+): Promise<MeetingCandidates> {
+    const { decisions, lookups, query } = await step('fetch', () => fetchWindowDecisions(request, log));
+
     // --- Phase 0: read every candidate's own statement of its session ---
-    onProgress("reading decisions", 10);
     const known = new Map((request.knownDecisions ?? []).map(k => [k.ada, k]));
     const READ_CONCURRENCY = 4;
     // Indexed, not pushed: the readings keep the fetch order whatever order they finish
     // in, so the resolver's prompt is the same on every run and a recorded poll replays.
     const reads: ReadDecision[] = new Array(decisions.length);
     let readCursor = 0;
-    const readWorker = async () => {
+    let readCount = 0;
+    const readWorker = async (count: Count) => {
         while (readCursor < decisions.length) {
             const i = readCursor++;
             const d = decisions[i];
@@ -619,6 +620,7 @@ export async function gatherMeetingCandidates(
                     readStatus: k.readStatus,
                     fromKnown: true,
                 };
+                count(++readCount, decisions.length);
                 continue;
             }
             try {
@@ -634,17 +636,23 @@ export async function gatherMeetingCandidates(
                 log(`  read failed for ${d.ada}: ${errorMessage(e)}`);
                 reads[i] = { decision: d, reading: null, readStatus: 'unreadable', fromKnown: false };
             }
+            count(++readCount, decisions.length);
         }
     };
-    await Promise.all(Array.from({ length: READ_CONCURRENCY }, readWorker));
+    await step('read', count => Promise.all(Array.from({ length: READ_CONCURRENCY }, () => readWorker(count))));
 
     const partition = partitionReadDecisions(reads, request.meetingDate, request.administrativeBodyName);
     log(`=== PHASE 0: READ === ${reads.length} candidates: ${partition.inMeeting.length} declare this session, ${partition.elsewhere.length} another, ${partition.fallback.length} unreadable/unread (fallback pool), ${partition.nonDecisions.length} not decisions`);
 
-    return { decisions, lookups, reads, partition, query: { fromDate, toDate, scopes: scopeLabels } };
+    return { decisions, lookups, reads, partition, query };
 }
 
-export const pollDecisions: Task<PollDecisionsRequest, PollDecisionsResult> = async (request, onProgress) => {
+export const pollDecisions = defineTask({
+    fetch: { label: 'Fetch decisions' },
+    read: { label: 'Read decisions', unit: 'decisions' },
+    match: { label: 'Match to subjects' },
+    extract: { label: 'Extract PDFs', unit: 'PDFs' },
+}, async (request: PollDecisionsRequest, step): Promise<PollDecisionsResult> => {
     let totalUsage: Anthropic.Messages.Usage = { ...NO_USAGE };
     const log = createScopedLogger.fromCallbackUrl(request.callbackUrl);
 
@@ -656,7 +664,7 @@ export const pollDecisions: Task<PollDecisionsRequest, PollDecisionsResult> = as
         peopleCount: request.people?.length ?? 0,
     });
 
-    const { decisions, lookups, reads, partition, query } = await gatherMeetingCandidates(request, log, onProgress);
+    const { decisions, lookups, reads, partition, query } = await gatherMeetingCandidates(request, log, step);
 
     // Partition subjects
     const subjectLookup = new Map(request.subjects.map(s => [s.subjectId, s]));
@@ -670,14 +678,13 @@ export const pollDecisions: Task<PollDecisionsRequest, PollDecisionsResult> = as
     const unmatchedSubjects: PollDecisionsResult['unmatchedSubjects'] = [];
     const ambiguousSubjects: PollDecisionsResult['ambiguousSubjects'] = [];
 
-    const resolveOutcome = await resolveMeetingDecisions({
+    const resolveOutcome = await step('match', () => resolveMeetingDecisions({
         subjects: request.subjects,
         inMeeting: partition.inMeeting.map(r => r.decision),
         fallback: partition.fallback.map(r => r.decision),
         diavgeiaUid: request.diavgeiaUid,
         log,
-        onProgress,
-    });
+    }));
     matches.push(...resolveOutcome.matches);
     unmatchedSubjects.push(...resolveOutcome.unmatchedSubjects);
     totalUsage = addUsage(totalUsage, resolveOutcome.usage);
@@ -717,24 +724,22 @@ export const pollDecisions: Task<PollDecisionsRequest, PollDecisionsResult> = as
     // Fetch Diavgeia metadata for needsExtraction subjects that have an ADA.
     // This enriches manually-added decisions with title, protocolNumber, and publishDate.
     // Runs in parallel with extraction since they're independent.
+    const metadataSubjects = needsExtractionSubjects.filter(s => s.decision.ada);
     const metadataPromise = (async () => {
         const metadata = new Map<string, { title: string; protocolNumber: string; publishDate: string }>();
-        const fetches = needsExtractionSubjects
-            .filter(s => s.decision.ada)
-            .map(async (s) => {
-                try {
-                    const d = await waitUntilCancelled(client.decision(s.decision.ada!));
-                    metadata.set(s.subjectId, {
-                        title: d.subject,
-                        protocolNumber: d.protocolNumber,
-                        publishDate: msToISODate(d.publishTimestamp),
-                    });
-                } catch (e) {
-                    throwIfCancelled();
-                    console.warn(`Failed to fetch Diavgeia metadata for ADA ${s.decision.ada}:`, e);
-                }
-            });
-        await Promise.allSettled(fetches);
+        await Promise.allSettled(metadataSubjects.map(async (s) => {
+            try {
+                const d = await waitUntilCancelled(client.decision(s.decision.ada!));
+                metadata.set(s.subjectId, {
+                    title: d.subject,
+                    protocolNumber: d.protocolNumber,
+                    publishDate: msToISODate(d.publishTimestamp),
+                });
+            } catch (e) {
+                throwIfCancelled();
+                console.warn(`Failed to fetch Diavgeia metadata for ADA ${s.decision.ada}:`, e);
+            }
+        }));
         return metadata;
     })();
 
@@ -759,21 +764,16 @@ export const pollDecisions: Task<PollDecisionsRequest, PollDecisionsResult> = as
     }
 
     if (extractionEnabled && allExtractionSubjects.length > 0 && request.people?.length > 0) {
-        onProgress("extracting PDFs", 50);
         log(`\nExtracting ${allExtractionSubjects.length} decision PDFs (${extractionSubjects.length} new, ${needsExtractionSubjects.length} re-extraction)...`);
 
-        const pipelineResult = await extractDecisionsFromPdfs(
+        const pipelineResult = await step('extract', count => extractDecisionsFromPdfs(
             allExtractionSubjects,
             request.people,
-            (stage, percent) => {
-                // Map extraction progress (0-100) to overall progress (50-85)
-                const overallPercent = 50 + (percent / 100) * 35;
-                onProgress(stage, overallPercent);
-            },
+            count,
             request.mayorId,
             request.forceExtract,
             request.conventionsText ?? null,
-        );
+        ));
         totalUsage = addUsage(totalUsage, pipelineResult.usage);
 
         // --- subjectInfo mismatch warnings (informational only) ---
@@ -812,20 +812,6 @@ export const pollDecisions: Task<PollDecisionsRequest, PollDecisionsResult> = as
             }
         }
 
-        // Enrich extraction results with Diavgeia metadata for needsExtraction subjects
-        const diavgeiaMetadata = await metadataPromise;
-        for (const decision of pipelineResult.decisions) {
-            const meta = diavgeiaMetadata.get(decision.subjectId);
-            if (meta) {
-                decision.diavgeiaTitle = meta.title;
-                decision.diavgeiaPublishDate = meta.publishDate;
-                // Diavgeia's protocol field travels separately from the PDF-extracted
-                // decision number: they are different identifiers in most municipalities,
-                // and the app mirrors one while rendering the other.
-                decision.diavgeiaProtocolNumber = meta.protocolNumber || undefined;
-            }
-        }
-
         // Phase 2 summary
         log(`=== PHASE 2: EXTRACT ===`);
         log(`  PDFs: ${allExtractionSubjects.length} (${extractionSubjects.length} new, ${needsExtractionSubjects.length} re-extraction)`);
@@ -845,10 +831,21 @@ export const pollDecisions: Task<PollDecisionsRequest, PollDecisionsResult> = as
         log(`Skipping extraction: no people provided for name matching`);
     }
 
-    // Ensure metadata promise settles even if extraction was skipped
-    await metadataPromise;
-
-    onProgress("complete", 100);
+    // Only the wait is a step: the lookups run beside the extraction, whose progress is the one to show.
+    if (metadataSubjects.length > 0) {
+        const metadata = await step('fetch', () => metadataPromise);
+        for (const decision of extractionResult?.decisions ?? []) {
+            const meta = metadata.get(decision.subjectId);
+            if (meta) {
+                decision.diavgeiaTitle = meta.title;
+                decision.diavgeiaPublishDate = meta.publishDate;
+                // Diavgeia's protocol field travels separately from the PDF-extracted
+                // decision number: they are different identifiers in most municipalities,
+                // and the app mirrors one while rendering the other.
+                decision.diavgeiaProtocolNumber = meta.protocolNumber || undefined;
+            }
+        }
+    }
 
     // Phase 3 summary
     log(`=== PHASE 3: FINALIZE ===`);
@@ -913,4 +910,4 @@ export const pollDecisions: Task<PollDecisionsRequest, PollDecisionsResult> = as
             ambiguousCount: ambiguousSubjects.length,
         },
     };
-};
+});

@@ -74,7 +74,7 @@ describe('a cancel during a download over HTTP', () => {
 
     it('ends the download of a plain source file at once, and leaves no partial file', async () => {
         const { downloadMedia, startTask } = await load();
-        const task = startTask(downloadMedia, `${origin}/meeting.mp4`);
+        const task = startTask((url: string) => downloadMedia(url), `${origin}/meeting.mp4`);
         await vi.waitFor(() => expect(gets).toHaveLength(1), 5_000);
 
         const callback = await task.cancel();
@@ -97,14 +97,14 @@ describe('two tasks that download the same video', () => {
     it('lets a cancelled task leave the line, and neither stops the open download nor lets the next task pass it', async () => {
         const { downloadMedia, startTask } = await load();
         const url = `${origin}/meeting.mp4`;
-        const first = startTask(downloadMedia, url);
+        const first = startTask((url: string) => downloadMedia(url), url);
         await vi.waitFor(() => expect(gets).toHaveLength(1), 5_000);
-        const second = startTask(downloadMedia, url);
+        const second = startTask((url: string) => downloadMedia(url), url);
         // The line is in the order of arrival, so the third starts only when the second waits:
         // a task gets in line right after the host answers the check of its link
         await vi.waitFor(() => expect(heads).toBe(2), 5_000);
         await new Promise(resolve => setTimeout(resolve, 200));
-        const third = startTask(downloadMedia, url);
+        const third = startTask((url: string) => downloadMedia(url), url);
         await vi.waitFor(() => expect(heads).toBe(3), 5_000);
         await new Promise(resolve => setTimeout(resolve, 200));
 

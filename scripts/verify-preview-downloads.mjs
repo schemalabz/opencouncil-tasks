@@ -26,6 +26,7 @@ process.env.DATA_DIR=v.data;
 process.env.YTDLP_AUTO_UPDATE='false';
 mkdirSync(v.data,{recursive:true});
 const { downloadMedia, downloadYTV, inspectMedia }=await import(pathToFileURL(path.join(v.root,'dist/tasks/downloadYTV.js')));
+const { untracked }=await import(pathToFileURL(path.join(v.root,'dist/tasks/defineTask.js')));
 const { getMediaDurationSeconds }=await import(pathToFileURL(path.join(v.root,'dist/tasks/utils/mediaOperations.js')));
 const reports=[];
 for (const c of cases) {
@@ -35,10 +36,10 @@ for (const c of cases) {
   if(c.supported!==undefined&&row.inspection.supported!==c.supported)throw Error('Unexpected support result');
   if(c.kind&&row.inspection.source?.kind!==c.kind)throw Error('Unexpected route kind');
   if(row.inspection.supported) {
-   const media=await downloadMedia(c.url,()=>{});
+   const media=await downloadMedia(c.url);
    row.sizeBytes=statSync(media.combined).size;row.durationSeconds=await getMediaDurationSeconds(media.combined);row.source=media.source;
    const mtime=statSync(media.combined).mtimeMs;
-   const cached=await downloadMedia(c.url,()=>{});
+   const cached=await downloadMedia(c.url);
    row.cacheReused=cached.combined===media.combined&&statSync(cached.combined).mtimeMs===mtime;
    if(!row.cacheReused||!row.sizeBytes||!row.durationSeconds)throw Error('Empty result or cache reuse failed');
    if(c.container) {
@@ -51,7 +52,7 @@ for (const c of cases) {
     // same basenames must not mean shared working files or a mutated raw cache.
     const digest=file=>createHash('sha256').update(readFileSync(file)).digest('hex');
     const rawDigest=digest(media.combined);
-    const results=await Promise.allSettled(Array.from({length:concurrency},()=>downloadYTV({url:c.url,normalizeLoudness:true},()=>{})));
+    const results=await Promise.allSettled(Array.from({length:concurrency},()=>downloadYTV({url:c.url,normalizeLoudness:true},untracked)));
     const prepared=results.filter(r=>r.status==='fulfilled').map(r=>r.value);
     try {
      for(const r of results)if(r.status==='rejected')throw r.reason;

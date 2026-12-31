@@ -51,7 +51,8 @@ import { createMuxAsset, deleteMuxAsset, hasMuxCredentials } from './lib/mux.js'
 import { MAX_TRANSCRIPTION_SEGMENT_DURATION_SECONDS } from './lib/ScribeTranscribe.js';
 import { listFailedCallbacks } from './lib/failedCallbackStore.js';
 import { replayStoredCallback } from './lib/callbackReplay.js';
-import { inspectMedia, downloadMedia } from './tasks/downloadYTV.js';
+import { inspectMedia, downloadMedia, type MediaRunStep } from './tasks/downloadYTV.js';
+import { untracked, type Count } from './tasks/defineTask.js';
 
 // Only the CLI may read a decision PDF from a local path; the server fetches URLs only.
 allowLocalPdfFiles();
@@ -78,6 +79,10 @@ const server = app.listen(port, () => {
     console.log(`Callback server listening on port ${boundPort}`);
 });
 
+const printCount = (label: string): Count => (done, total) => {
+    process.stdout.write(`\r${label}... ${((done / total) * 100).toFixed(2)}%`);
+};
+
 program
     .version('1.0.0')
     .description('CLI tool for audio processing tasks');
@@ -97,10 +102,7 @@ program
             }
             const diarization = JSON.parse(fs.readFileSync(options.diarizationFile, 'utf8'));
             result = await splitAudioDiarization(
-                { file, diarization, maxDuration: parseInt(options.maxDuration) },
-                (stage: string, progressPercent: number) => {
-                    process.stdout.write(`\rSplitting audio... [${stage}] ${progressPercent.toFixed(2)}%`);
-                }
+                { file, diarization, maxDuration: parseInt(options.maxDuration) }
             );
         } else {
             console.error('Invalid method, only diarization is supported');
@@ -143,12 +145,10 @@ program
     .description('Download a video from any source yt-dlp supports, a media file, or Spaces')
     .option('--download-only', 'Download and verify completeness, without normalization or audio extraction')
     .action(async (youtubeUrl: string, options: { downloadOnly?: boolean }) => {
-        const onProgress = (stage: string, progressPercent: number) => {
-            process.stdout.write(`\rDownloading video... [${stage}] ${progressPercent.toFixed(2)}%`);
-        };
+        const step: MediaRunStep = (key, work) => work(printCount(`Downloading video [${key}]`));
         const result = options.downloadOnly
-            ? await downloadMedia(youtubeUrl, onProgress)
-            : await downloadYTV({ url: youtubeUrl, normalizeLoudness: true }, onProgress);
+            ? await downloadMedia(youtubeUrl, step)
+            : await downloadYTV({ url: youtubeUrl, normalizeLoudness: true }, step);
         console.log('\nVideo downloaded');
         console.log(result);
         server.close();
@@ -160,9 +160,7 @@ program
     .description('Upload a file to DigitalOcean Spaces')
     .option('-p, --spaces-path <path>', 'Path in DigitalOcean Spaces')
     .action(async (file: string, options: { spacesPath?: string }) => {
-        const result = await uploadToSpaces({ files: [file], spacesPath: options.spacesPath || "test" }, (stage: string, progressPercent: number) => {
-            process.stdout.write(`\rUploading to DigitalOcean Spaces... [${stage}] ${progressPercent.toFixed(2)}%`);
-        });
+        const result = await uploadToSpaces({ files: [file], spacesPath: options.spacesPath || "test" });
         console.log('Uploaded to DigitalOcean Spaces');
         console.log(result);
         server.close();
@@ -174,9 +172,7 @@ program
     .requiredOption('-O, --output-file <file>', 'Output file for the transcription')
     .option('-l, --language <language>', `Content language of the audio (standard language code)`, parseLanguageOption, 'el')
     .action(async (url: string, options: { outputFile: string; language: CityLanguage }) => {
-        const result = await transcribe({ segments: [{ url, start: 0 }], language: options.language }, (stage: string, progressPercent: number) => {
-            process.stdout.write(`\rTranscribing audio... [${stage}] ${progressPercent.toFixed(2)}%`);
-        });
+        const result = await transcribe({ segments: [{ url, start: 0 }], language: options.language }, printCount('Transcribing audio'));
 
         console.log('Transcribed audio');
         fs.writeFileSync(options.outputFile, JSON.stringify(result, null, 2));
@@ -191,26 +187,21 @@ program
     .option('-v, --voiceprints <file>', 'JSON file containing voiceprints array')
     .option('-l, --language <language>', `Content language of the audio (standard language code)`, parseLanguageOption, 'el')
     .action(async (file: string, options: { outputFile: string; voiceprints?: string; language: CityLanguage }) => {
-        const createProgressHandler = (stage: string) => {
-            return (subStage: string, perc: number) => {
-                process.stdout.write(`\r${stage}:${subStage} ${perc.toFixed(2)}%`);
-            };
-        };
         const voiceprints = options.voiceprints ? JSON.parse(fs.readFileSync(options.voiceprints, 'utf-8')) : undefined;
 
-        const uploadedFileUrl = await uploadToSpaces({ files: [file], spacesPath: "audio" }, createProgressHandler("uploading-file"));
+        const uploadedFileUrl = await uploadToSpaces({ files: [file], spacesPath: "audio" });
         console.log("Uploaded file to DigitalOcean Spaces");
 
-        const { diarization } = await diarize({ audioUrl: uploadedFileUrl[0], voiceprints }, createProgressHandler("diarizing"));
+        const { diarization } = await diarize({ audioUrl: uploadedFileUrl[0], voiceprints });
         console.log("Diarized audio");
 
-        const audioSegments = await splitAudioDiarization({ file, maxDuration: MAX_TRANSCRIPTION_SEGMENT_DURATION_SECONDS, diarization }, createProgressHandler("segmenting-audio"));
+        const audioSegments = await splitAudioDiarization({ file, maxDuration: MAX_TRANSCRIPTION_SEGMENT_DURATION_SECONDS, diarization });
         console.log("Split audio into segments");
 
         const audioUrls = await uploadToSpaces({
             files: audioSegments.map((segment) => segment.path),
             spacesPath: "audio"
-        }, createProgressHandler("uploading-audio"));
+        });
         console.log("Uploaded audio segments to DigitalOcean Spaces");
 
         const segments = audioSegments.map((segment, index) => ({
@@ -221,7 +212,7 @@ program
         const result = await transcribe({
             segments,
             language: options.language
-        }, createProgressHandler("transcribing"));
+        }, printCount('Transcribing audio'));
         console.log("Transcribed audio");
 
         fs.writeFileSync(options.outputFile, JSON.stringify(result, null, 2));
@@ -234,13 +225,9 @@ program
     .description('Upload a file to DigitalOcean Spaces and transcribe it')
     .option('-p, --spaces-path <path>', 'Path in DigitalOcean Spaces')
     .action(async (file: string, options: { spacesPath?: string }) => {
-        const uploadedUrls = await uploadToSpaces({ files: [file], spacesPath: options.spacesPath || "test" }, (stage: string, progressPercent: number) => {
-            process.stdout.write(`\rUploading to DigitalOcean Spaces... [${stage}] ${progressPercent.toFixed(2)}%`);
-        });
+        const uploadedUrls = await uploadToSpaces({ files: [file], spacesPath: options.spacesPath || "test" });
 
-        const result = await transcribe({ segments: uploadedUrls.map((url: string, index: number) => ({ url, start: index * 3600 })) }, (stage: string, progressPercent: number) => {
-            process.stdout.write(`\rTranscribing audio... [${stage}] ${progressPercent.toFixed(2)}%`);
-        });
+        const result = await transcribe({ segments: uploadedUrls.map((url: string, index: number) => ({ url, start: index * 3600 })) }, printCount('Transcribing audio'));
 
         console.log('Transcribed audio');
         console.log(result);
@@ -290,9 +277,7 @@ program
     .option('-v, --voiceprints <file>', 'JSON file containing voiceprints array')
     .action(async (url: string, options: { outputFile: string; voiceprints?: string }) => {
         const voiceprints = options.voiceprints ? JSON.parse(fs.readFileSync(options.voiceprints, 'utf-8')) : undefined;
-        const result = await diarize({ audioUrl: url, voiceprints }, (stage: string, progressPercent: number) => {
-            process.stdout.write(`\rDiarizing audio... [${stage}] ${progressPercent.toFixed(2)}%`);
-        });
+        const result = await diarize({ audioUrl: url, voiceprints });
 
         fs.writeFileSync(options.outputFile, JSON.stringify(result, null, 2));
         console.log('Diarized audio saved to', options.outputFile);
@@ -307,9 +292,7 @@ program
     .action(async (options: { diarizationFile: string; transcriptFile: string; outputFile: string }) => {
         const { diarization, speakers }: DiarizeResult = JSON.parse(fs.readFileSync(options.diarizationFile, 'utf8'));
         const transcript = JSON.parse(fs.readFileSync(options.transcriptFile, 'utf8'));
-        const result = await applyDiarization({ diarization, speakers, transcript }, (stage: string, progressPercent: number) => {
-            process.stdout.write(`\rApplying diarization... [${stage}] ${progressPercent.toFixed(2)}%`);
-        });
+        const result = await applyDiarization({ diarization, speakers, transcript });
         fs.writeFileSync(options.outputFile, JSON.stringify(result, null, 2));
         console.log('Diarization applied to transcript saved to', options.outputFile);
         server.close();
@@ -1046,7 +1029,7 @@ program
                     const request = buildMinutesRequest(data, minutes, inputTexts);
                     console.log(`${data.city.name}, ${request.administrativeBodyName}, ${request.meetingDate}, session ${request.sessionNumber ?? '?'}: ${request.transcript.length} segments, ${request.transcript.reduce((n, s) => n + s.utterances.length, 0)} utterances, roster of ${request.people?.length ?? 0}`);
                     const pages = fs.existsSync(minutes) ? await readMinutesSource(minutes) : undefined;
-                    const result = await fixFromMinutesWith(request, (stage, progress) => console.log(`  ${stage} (${Math.round(progress * 100)}%)`), { pages, skipCheck: !options.check, checkModel: options.model });
+                    const result = await fixFromMinutesWith(request, (key, work) => { console.log(`  ${key}`); return work(() => { }); }, { pages, skipCheck: !options.check, checkModel: options.model });
                     const reviewed = new Map<string, string>();
                     for (const segment of data.transcript) for (const u of segment.utterances) reviewed.set(u.id, u.text);
                     const corrections = scoreCorrections(request, result, reviewed);
@@ -1254,7 +1237,6 @@ program
                 administrativeBody: bodyOption(options.body, options.bodyType),
                 time: options.time,
             };
-            const onProgress = () => { };
 
             let rows: Array<{ agendaSection: { index: number; title: string } | null; agendaItemIndex: number | null; name: string; agendaItemTitle: string | null }>;
             let warnings: { code: string; severity: string; message: string }[];
@@ -1262,7 +1244,7 @@ program
             let output: unknown;
 
             if (options.enrich) {
-                const result = await processAgenda({ ...request, callbackUrl: 'http://localhost/cli/process-agenda' }, onProgress);
+                const result = await processAgenda({ ...request, callbackUrl: 'http://localhost/cli/process-agenda' }, () => { });
                 rows = result.subjects.map(s => ({
                     agendaSection: s.agendaSection ?? null,
                     agendaItemIndex: typeof s.agendaItemIndex === 'number' ? s.agendaItemIndex : null,
@@ -1273,7 +1255,7 @@ program
                 meetings = result.meetingsInAgenda;
                 output = result;
             } else {
-                const result = await extractAgenda(request, onProgress);
+                const result = await extractAgenda(request, untracked);
                 rows = result.extracted.map(s => ({
                     agendaSection: s.agendaSectionIndex !== null && s.agendaSectionTitle !== null
                         ? { index: s.agendaSectionIndex, title: s.agendaSectionTitle }

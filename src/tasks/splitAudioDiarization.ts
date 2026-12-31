@@ -1,4 +1,3 @@
-import { Task } from "./pipeline.js";
 import fs from "fs";
 import path from "path";
 import { runFfmpeg } from '../lib/childProcess.js';
@@ -93,7 +92,7 @@ export function segmentFileName(baseName: string, start: number, end: number): s
 
 const longSilenceThreshold = 5;
 // if the last diarization ends before the end of the audio, we return segments until the end of the diarization
-export const splitAudioDiarization: Task<SplitAudioArgs, AudioSegment[]> = async ({ file, diarization, maxDuration }, onProgress) => {
+export const splitAudioDiarization = async ({ file, diarization, maxDuration }: SplitAudioArgs): Promise<AudioSegment[]> => {
     console.log(`==> Splitting audio file: ${file}`);
     const outputDir = path.dirname(file);
     const fileName = path.basename(file, path.extname(file));
@@ -132,14 +131,11 @@ export const splitAudioDiarization: Task<SplitAudioArgs, AudioSegment[]> = async
 
         segments.push({ start: currentStart, end: splitPoint });
         currentStart = splitPoint;
-
-        onProgress("splitting", (currentStart / duration) * 100);
     }
 
     // Handle the remaining audio if any
     if (currentStart < duration) {
         segments.push({ start: currentStart, end: duration });
-        onProgress("splitting", 100);
     }
 
     console.log(`Got ${segments.length} segments, all under ${formatTime(maxDuration)} (${maxDuration}s)`);
