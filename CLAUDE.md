@@ -62,7 +62,7 @@ Reassess detector design and PR scope when repeated bot comments expose the same
 
 ## Architecture
 
-- **`src/tasks/*.ts`** — Each file exports a `Task<Args, Ret>` function (the unit of work)
+- **`src/tasks/*.ts`** — Each file exports a task made with `defineTask(steps, run)`: see [Task steps](./CONTRIBUTING.md#task-steps)
 - **`src/tasks/pipeline.ts`** — Orchestrates tasks via `createPipeline(deps)` factory (dependency injection)
 - **`src/tasks/utils/`** — Pure helper functions (parsing, formatting, filters)
 - **`src/lib/`** — Service clients (ElevenLabs Scribe, Pyannote, Mux, S3, callback server)
@@ -72,7 +72,7 @@ Reassess detector design and PR scope when repeated bot comments expose the same
 
 ## Key types
 
-- `Task<Args, Ret>` — `(args, onProgress) => Promise<Ret>` — defined in `src/tasks/pipeline.ts`
+- `DefinedTask<Args, Ret>` — a task with its declared steps, the only kind the registry accepts — defined in `src/tasks/defineTask.ts`
 - `PipelineDeps` — all injectable dependencies for the pipeline — defined in `src/tasks/pipeline.ts`
 - `TranscribeRequest` / `TranscribeResult` — pipeline input/output — defined in `src/types.ts`
 
