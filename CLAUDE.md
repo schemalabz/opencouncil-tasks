@@ -98,6 +98,8 @@ Both environments run via Docker Compose on `134.122.74.255`:
 | **Production** | `/root/opencouncil-tasks/` | `opencouncil-tasks-app-1` | `/root/opencouncil-tasks/logs/app.log` |
 | **Staging** | `/root/staging-opencouncil-tasks/` | `staging-opencouncil-tasks-app-1` | `/root/staging-opencouncil-tasks/logs/app.log` |
 
+A merge to `main` deploys to staging. `/release` moves the `production` branch, which deploys to production. See [docs/deployment.md](./docs/deployment.md).
+
 Access via `ssh root@134.122.74.255`. Use the `/logs` skill for quick log access from your local machine. When an environment turns on the `logs` service, its logs, PGSync's and Redis's go to PostHog Logs too: see [docs/logs.md](./docs/logs.md).
 
 ## Preview deployments

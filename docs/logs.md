@@ -32,7 +32,7 @@ All services of all environments go to one PostHog project per environment: prod
 | `pgsync` | `pgsync` |
 | `redis` | `redis` |
 
-`deployment.environment.name` comes from `DEPLOYMENT_ENV`.
+`deployment.environment.name` comes from `DEPLOYMENT_ENV`. `/health` reports the same value.
 
 The opencouncil app's [infrastructure document](https://github.com/schemalabz/opencouncil/blob/main/docs/infrastructure.md#logs) (Logs) lists every service that sends logs to these projects. Each `service.name` of the table above needs its row there.
 

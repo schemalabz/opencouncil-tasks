@@ -3,7 +3,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, production]
 
 jobs:
   check:
@@ -48,3 +48,68 @@ jobs:
             -e COMPOSE_PROJECT_NAME=ci -e DEPLOYMENT_ENV=ci -e POSTHOG_PROJECT_TOKEN=phc_ci \
             -v "$PWD/docker/otelcol/config.yaml:/etc/otelcol/config.yaml:ro" \
             "$image" validate --config=/etc/otelcol/config.yaml
+
+  deploy-script:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Test scripts/deploy.sh against a stub app
+        run: scripts/deploy-test.sh
+
+  # main deploys to staging, production deploys to production: docs/deployment.md.
+  deploy:
+    # A fork has neither the server nor the secrets.
+    if: github.event_name == 'push' && github.repository == 'schemalabz/opencouncil-tasks'
+    needs: [check, docker-build, deploy-script]
+    runs-on: ubuntu-latest
+    # Longer than the longest wait below, plus a build.
+    timeout-minutes: 150
+    environment:
+      name: ${{ github.ref_name == 'production' && 'production' || 'staging' }}
+      url: ${{ vars.DEPLOY_URL }}
+    # A deploy is never cancelled halfway. Of the runs that wait, GitHub keeps the newest.
+    concurrency:
+      group: deploy-${{ github.ref_name }}
+      cancel-in-progress: false
+    steps:
+      # A restart loses the running tasks, so the server answers "busy" (75) until
+      # there are none. Each attempt is a short connection of its own.
+      - name: Deploy over SSH
+        env:
+          DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+          DEPLOY_KNOWN_HOSTS: ${{ vars.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          WAIT_MINUTES: ${{ github.ref_name == 'production' && 120 || 30 }}
+        run: |
+          dir=$(mktemp -d)
+          (umask 077; printf '%s\n' "$DEPLOY_SSH_KEY" > "$dir/key")
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$dir/known_hosts"
+
+          deadline=$((SECONDS + WAIT_MINUTES * 60))
+          lost=0
+          while true; do
+            code=0
+            ssh -i "$dir/key" -o IdentitiesOnly=yes -o UserKnownHostsFile="$dir/known_hosts" \
+              -o StrictHostKeyChecking=yes -o ConnectTimeout=30 -o ServerAliveInterval=30 \
+              "$DEPLOY_HOST" "$GITHUB_SHA" || code=$?
+            case "$code" in
+              75) lost=0 ;;
+              # From ssh itself. A new try is safe, because the script on the server has
+              # a lock. A refused key gives 255 too, so only a few in a row.
+              255)
+                lost=$((lost + 1))
+                if [ "$lost" -ge 5 ]; then
+                  echo "::error::No connection to the server in $lost tries. Look at the environment on /health before you run this job again."
+                  exit 1
+                fi
+                echo "Lost the connection to the server ($lost). Trying again." ;;
+              *) exit "$code" ;;
+            esac
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "::error::Not deployed: the server was busy for $WAIT_MINUTES minutes. Run this job again later."
+              exit 1
+            fi
+            sleep 60
+          done

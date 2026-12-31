@@ -73,6 +73,14 @@ RUN DENO_ARCH="$(uname -m)" \
 RUN mkdir -p /app/.deno \
     && chown apify:apify /app/.deno
 
+# scripts/deploy.sh builds from an archive of the commit, which has no .git to
+# describe, so it passes both values. Last, so that they do not invalidate the
+# download layers above.
+ARG VERSION=
+ARG GIT_COMMIT=
+RUN if [ -n "$VERSION" ]; then echo "$VERSION" > VERSION; fi
+ENV GIT_COMMIT=$GIT_COMMIT
+
 COPY entrypoint.sh /app/entrypoint.sh
 RUN chmod +x /app/entrypoint.sh
 

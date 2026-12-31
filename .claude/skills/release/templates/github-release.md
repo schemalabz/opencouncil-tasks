@@ -1,6 +1,6 @@
 # GitHub Release Notes Template
 
-Write for someone deciding whether to deploy this update — lead with impact, not implementation.
+Write for someone who wants to know what changed in production: the release is already live. Lead with impact, not implementation.
 
 ## Structure
 
