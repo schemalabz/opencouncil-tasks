@@ -1,5 +1,6 @@
 # Ships the logs of this Compose project's containers to PostHog Logs over
-# OTLP. docs/logs.md describes the records and the settings.
+# OTLP, and the log of the host's scheduled jobs. docs/logs.md describes the
+# records and the settings.
 #
 # It reads Docker's json-file logs. Each service in docker-compose.yml labels
 # its lines with its Compose project and service, so this collector keeps only
@@ -118,6 +119,35 @@ receivers:
       - id: end
         type: noop
 
+  # The runs of the host's scheduled jobs: one JSON line each, from scripts/run-job.sh.
+  # jobs.log.1 is the file before the last rotation, which can hold lines not read yet.
+  file_log/jobs:
+    include: [/var/log/jobs/jobs.log, /var/log/jobs/jobs.log.1]
+    start_at: end
+    storage: file_storage
+    retry_on_failure:
+      enabled: true
+    include_file_name: false
+    operators:
+      - type: json_parser
+        parse_to: attributes
+        timestamp:
+          parse_from: attributes.time
+          layout_type: gotime
+          layout: '2006-01-02T15:04:05.000Z07:00'
+        severity:
+          parse_from: attributes.level
+      - type: move
+        from: attributes.msg
+        to: body
+      - type: remove
+        field: attributes.level
+      - type: remove
+        field: attributes.time
+      - type: add
+        field: attributes["service.name"]
+        value: opencouncil-jobs
+
 processors:
   memory_limiter:
     check_interval: 1s
@@ -172,6 +202,6 @@ service:
       level: warn
   pipelines:
     logs:
-      receivers: [file_log]
+      receivers: [file_log, file_log/jobs]
       processors: [memory_limiter, groupbyattrs, resource, transform, batch]
       exporters: [otlp_http]

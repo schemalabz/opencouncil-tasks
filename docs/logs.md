@@ -1,6 +1,6 @@
 # Logs
 
-The server's logs, and the logs of PGSync and Redis, go to PostHog Logs. The `logs` service in `docker-compose.yml` ships them. It is an OpenTelemetry Collector (`docker/otelcol/config.yaml`).
+The server's logs, the logs of PGSync and Redis, and the runs of the [scheduled jobs](scheduled-jobs.md) go to PostHog Logs. The `logs` service in `docker-compose.yml` ships them. It is an OpenTelemetry Collector (`docker/otelcol/config.yaml`).
 
 ```mermaid
 flowchart LR
@@ -9,6 +9,7 @@ flowchart LR
     stdout --> applog["logs/app.log (text)"]
     pgsync & redis --> docker
     docker --> collector["logs service: parse, cut to 16 KB"]
+    jobs["job-logs/jobs.log (cron on the host)"] --> collector
     collector -->|OTLP| posthog["PostHog Logs"]
 ```
 
@@ -31,6 +32,7 @@ All services of all environments go to one PostHog project per environment: prod
 | `app` | `opencouncil-tasks` |
 | `pgsync` | `pgsync` |
 | `redis` | `redis` |
+| none: cron on the host | `opencouncil-jobs` |
 
 `deployment.environment.name` comes from `DEPLOYMENT_ENV`. `/health` reports the same value.
 

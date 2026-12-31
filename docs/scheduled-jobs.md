@@ -7,7 +7,7 @@ flowchart LR
     file["ops/crontab"] -->|"scripts/deploy.sh, at the production deploy"| cron["cron on the host"]
     cron --> run["scripts/run-job.sh"]
     run --> job["a call to the opencouncil app, a check, or a cleanup"]
-    run -->|"one line for each run"| log["job-logs/jobs.log"]
+    run -->|"one line for each run"| log["job-logs/jobs.log"] --> posthog["PostHog Logs"]
     run -->|"when a job starts to fail, and when it works again"| discord["Discord"]
 ```
 
@@ -49,7 +49,7 @@ Nothing watches this host. When it is down, no job runs and no alert comes.
 
 ## Read the runs
 
-Each run writes one JSON line to `job-logs/jobs.log`, with the output of the command in the text, and the fields `job.name`, `job.result`, `job.exit_code` and `job.duration_ms`.
+Each run writes one JSON line to `job-logs/jobs.log`, with the output of the command in the text. The collector ships the lines to PostHog Logs (`docs/logs.md`) as the service `opencouncil-jobs`, with the attributes `job.name`, `job.result`, `job.exit_code` and `job.duration_ms`.
 
 | `job.result` | Meaning |
 |---|---|
@@ -58,6 +58,16 @@ Each run writes one JSON line to `job-logs/jobs.log`, with the output of the com
 | `failed` | The command ended with an error, reached its time limit, or could not start (exit code 71). |
 | `skipped` | The previous run was not finished. |
 
-To read it: `tail -n 20 job-logs/jobs.log | jq -r '[.time, .msg] | @tsv'`. The host keeps 30 days.
+The runs of the last week that did not end well, in PostHog:
 
-A command must not print a secret or personal data. `run-job.sh` removes the values of `CRON_SECRET`, `ALERT_WEBHOOK_URL` and `PG_URL`, and the password in any URL.
+```sql
+SELECT timestamp, attributes['job.name'] AS job, attributes['job.result'] AS result, body
+FROM logs
+WHERE service_name = 'opencouncil-jobs' AND timestamp > now() - INTERVAL 7 DAY
+  AND attributes['job.result'] != 'ok'
+ORDER BY timestamp DESC LIMIT 100
+```
+
+On the host: `tail -n 20 job-logs/jobs.log | jq -r '[.time, .msg] | @tsv'`. The host keeps 30 days.
+
+The whole output of a command goes to PostHog, so a command must not print a secret or personal data. `run-job.sh` removes the values of `CRON_SECRET`, `ALERT_WEBHOOK_URL` and `PG_URL`, and the password in any URL.
