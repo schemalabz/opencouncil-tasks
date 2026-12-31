@@ -228,6 +228,7 @@ export function createPosthogSink(deps: { send?: PosthogSend } = {}): TelemetryS
                     $ai_trace_id: run.traceId,
                     $ai_span_name: run.taskType,
                     $ai_latency: seconds(run.startedAt, outcome.endedAt),
+                    ...(run.queuedMs !== undefined && { queue_wait_seconds: run.queuedMs / 1000 }),
                     $ai_is_error: outcome.status === 'error',
                     ...(outcome.error && { $ai_error: outcome.error }),
                     $ai_input_state: { meeting: run.meeting, task_id: run.taskId, phases: state.phases.map(p => p.name), calls: state.calls.length },

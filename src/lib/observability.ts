@@ -37,6 +37,7 @@ type TaskTraceOptions = {
     taskId: string;
     /** The run's trace id, when the caller already made one; a new one otherwise. */
     traceId?: string;
+    queuedMs?: number;
 };
 
 /** Run a task as one telemetry run, so every sink sees it under a single trace id. */
@@ -50,6 +51,7 @@ export function runWithTaskTrace<R>(options: TaskTraceOptions, fn: () => Promise
         meeting: meeting !== 'unknown' ? meeting : undefined,
         env: envFromProcess(),
         input: options.input,
+        queuedMs: options.queuedMs,
     }, fn);
 }
 

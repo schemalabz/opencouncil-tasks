@@ -55,7 +55,7 @@ export async function showRun(traceId: string, store: ArchiveStore = openArchive
 
     console.log(`${run.taskType}  ${run.traceId}`);
     console.log(`  meeting:  ${run.meeting ?? '-'} | version: ${run.taskVersion ?? '-'} | env: ${run.env}${run.by ? ` | by: ${run.by}` : ''}`);
-    console.log(`  started:  ${run.startedAt}`);
+    console.log(`  started:  ${run.startedAt}${run.queuedMs ? ` | queued for: ${duration(new Date(Date.parse(run.startedAt) - run.queuedMs).toISOString(), run.startedAt)}` : ''}`);
     console.log(`  latency:  ${duration(run.startedAt, outcome.endedAt)} | status: ${outcome.status} | cost: $${spend.usd.toFixed(3)} (${spend.live} live of ${calls.length} calls)`);
     if (outcome.error) console.log(`  error:    ${outcome.error}`);
     console.log(`  input:    ${JSON.stringify(summarizeTaskInput(run.input ?? null)).slice(0, 300)}`);

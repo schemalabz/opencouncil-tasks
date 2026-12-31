@@ -143,8 +143,8 @@ export class TaskManager {
         while (this.runningTasks.size < this.maxParallelTasks && this.taskQueue.length > 0) {
             const nextTask = this.taskQueue.shift();
             if (nextTask) {
-                const { task, input, callbackUrl, taskType, taskId, log, version, onDone } = nextTask;
-                void this.executeTask(task, input, callbackUrl, taskType, taskId, log, version).finally(() => onDone?.());
+                const { task, input, callbackUrl, taskType, taskId, log, version, onDone, createdAt } = nextTask;
+                void this.executeTask(task, input, callbackUrl, taskType, taskId, log, version, Date.now() - createdAt.getTime()).finally(() => onDone?.());
             }
         }
     }
@@ -161,9 +161,10 @@ export class TaskManager {
         taskType: string,
         taskId: string,
         log: TaskLog,
-        version?: number
+        version?: number,
+        queuedMs = 0
     ): Promise<void> {
-        return withLogFields(log.fields, () => this.executeTraced(task, input, callbackUrl, taskType, taskId, log, version));
+        return withLogFields(log.fields, () => this.executeTraced(task, input, callbackUrl, taskType, taskId, log, version, queuedMs));
     }
 
     private async executeTraced<T, R>(
@@ -173,7 +174,8 @@ export class TaskManager {
         taskType: string,
         taskId: string,
         log: TaskLog,
-        version?: number
+        version?: number,
+        queuedMs = 0
     ): Promise<void> {
         const createdAt = new Date();
         const control = newTaskControl(taskId);
@@ -200,7 +202,7 @@ export class TaskManager {
             }
 
             const result = await runWithTaskControl(control, () => runWithTaskTrace(
-                { taskType, version, input, callbackUrl, taskId, traceId: log.traceId },
+                { taskType, version, input, callbackUrl, taskId, traceId: log.traceId, queuedMs },
                 () => task(input, (stage, progressPercent) => {
                     // A cancelled task shows its cancel, not the step it was in.
                     if (control.cancel.signal.aborted) {

@@ -45,7 +45,7 @@ describe('createPosthogSink', () => {
     it('sends one run as a trace, a phase span and generations parented to the phase', async () => {
         const { sent, send, events } = spySend();
         configureSinks([createPosthogSink({ send })!]);
-        await runWithTelemetry({ ...start, traceId: 'f'.repeat(32) }, async () => {
+        await runWithTelemetry({ ...start, traceId: 'f'.repeat(32), queuedMs: 90_500 }, async () => {
             await withPhase('Phase 1', async () => { emitCall(call('one')); emitCall(call('two')); });
         });
 
@@ -69,7 +69,7 @@ describe('createPosthogSink', () => {
             $ai_output_choices: [{ role: 'assistant', content: 'out' }],
             effort: 'low', cache_key: 'key-one', $ai_stop_reason: 'end_turn',
         });
-        expect(byType('$ai_trace')[0].properties).toMatchObject({ $ai_span_name: 'summarize', $ai_is_error: false });
+        expect(byType('$ai_trace')[0].properties).toMatchObject({ $ai_span_name: 'summarize', $ai_is_error: false, queue_wait_seconds: 90.5 });
 
         for (const e of all) {
             expect(e.distinct_id).toBe('opencouncil-tasks');

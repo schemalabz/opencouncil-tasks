@@ -78,6 +78,7 @@ function traceAttributes(run: RunInfo, outcome: RunOutcome, resultSizeBytes: num
         runId: run.eval?.runId,
         caseId: run.eval?.caseId,
         rep: run.eval ? String(run.eval.rep) : undefined,
+        queueWaitSeconds: run.queuedMs === undefined ? undefined : String(run.queuedMs / 1000),
         resultSizeBytes: resultSizeBytes === undefined ? undefined : String(resultSizeBytes),
     };
     const attrs: Attributes = { [A.TRACE_NAME]: run.taskType, [A.TRACE_TAGS]: tags };

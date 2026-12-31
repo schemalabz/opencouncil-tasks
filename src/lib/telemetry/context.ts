@@ -33,6 +33,8 @@ export type RunInfo = {
     eval?: { runId: string; caseId: string; rep: number };
     /** Who started an eval or CLI run (git user, else OS user); unset on server runs. */
     by?: string;
+    /** How long the task waited for a free worker before it started, which its own duration leaves out; unset outside the server. */
+    queuedMs?: number;
     startedAt: string;
 };
 
