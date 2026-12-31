@@ -59,6 +59,24 @@ describe('createLangfuseSink', () => {
         vi.unstubAllEnvs();
     });
 
+    it('keeps each run of a phase that runs more than once, with the calls made in it', async () => {
+        const repeated = state([
+            call('first', 'Download', '2026-10-01T10:00:01.500Z', '2026-10-01T10:00:01.800Z'),
+            call('again', 'Download', '2026-10-01T10:00:04.500Z', '2026-10-01T10:00:04.800Z'),
+        ]);
+        repeated.phases = [
+            { id: 'd1', name: 'Download', startedAt: '2026-10-01T10:00:01.000Z', endedAt: '2026-10-01T10:00:02.000Z' },
+            { id: 'w', name: 'Wait', startedAt: '2026-10-01T10:00:02.000Z', endedAt: '2026-10-01T10:00:04.000Z' },
+            { id: 'd2', name: 'Download', startedAt: '2026-10-01T10:00:04.000Z', endedAt: '2026-10-01T10:00:05.000Z' },
+        ];
+        const spans = await emit(repeated, ok);
+
+        const downloads = spans.filter(s => s.name === 'Download').sort((a, b) => ms(a.startTime) - ms(b.startTime));
+        expect(downloads.map(s => ms(s.endTime) - ms(s.startTime))).toEqual([1_000, 1_000]);
+        const parentOf = (name: string) => spans.find(s => s.name === name)!.parentSpanContext?.spanId;
+        expect([parentOf('first'), parentOf('again')]).toEqual(downloads.map(s => s.spanContext().spanId));
+    });
+
     it('emits the run back-dated as one trace: root, phase, and a generation per call', async () => {
         const spans = await emit(state([
             call('first', 'Phase 1', '2026-10-01T10:00:02.000Z', '2026-10-01T10:00:03.000Z'),

@@ -201,15 +201,17 @@ function emitRun(tracer: Tracer, state: RunState, outcome: RunOutcome, now: () =
 
     const phaseSpans = new Map<string, Span>();
     for (const phase of state.phases) {
-        phaseSpans.set(phase.name, start(phase.name, 'span', {}, phase.startedAt, root.spanContext()));
+        phaseSpans.set(phase.id, start(phase.name, 'span', {}, phase.startedAt, root.spanContext()));
     }
     for (const call of state.calls) {
-        const parent = (call.phase && phaseSpans.get(call.phase)) || root;
+        // A call names its phase, and a phase can run more than once: the call belongs to the last one that had started.
+        const phase = state.phases.filter(p => p.name === call.phase && p.startedAt <= call.startedAt).at(-1);
+        const parent = (phase && phaseSpans.get(phase.id)) || root;
         start(call.label ?? 'aiChat', 'generation', generationAttributes(call, call.request.system && systemTexts.get(call.request.system.hash)), call.startedAt, parent.spanContext())
             .end(new Date(call.finishedAt));
     }
     for (const phase of state.phases) {
-        phaseSpans.get(phase.name)!.end(phase.endedAt ? new Date(phase.endedAt) : now());
+        phaseSpans.get(phase.id)!.end(phase.endedAt ? new Date(phase.endedAt) : now());
     }
     root.end(new Date(outcome.endedAt));
 }
