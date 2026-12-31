@@ -37,6 +37,9 @@
             pkgs-unstable.deno
             # Local storage (scripts/local-storage.sh)
             nixpkgs-storage.legacyPackages.${system}.seaweedfs
+            # The scheduled jobs of the host (scripts/run-job.sh)
+            pkgs.jq
+            pkgs.flock
             pkgs.cachix
             pkgs-unstable.ngrok
           ];

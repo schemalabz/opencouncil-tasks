@@ -69,9 +69,13 @@ If a deploy of this branch still runs or waits (`gh run list --workflow ci.yml -
 git log --oneline $TARGET..$RUNNING                                     # what goes away
 git diff $TARGET $RUNNING -- src/types.ts src/tasks/registry.ts         # what the opencouncil app may depend on
 git diff --stat $TARGET $RUNNING -- .env.example docker docker-compose.yml   # what the rollback does not undo
+git diff $TARGET $RUNNING -- ops/crontab                                # production: the scheduled jobs that change back
+git cat-file -e $TARGET:ops/crontab 2>/dev/null || echo "The target has no scheduled jobs"
 ```
 
 Tell the user when the app that runs now sends a field, calls a task, or expects a result that the target does not have. The app may then need a rollback too.
+
+When production goes back to a target with no scheduled jobs, every job on the server stops. Tell the user before the rollback, and give them the steps of [docs/scheduled-jobs.md](../../../docs/scheduled-jobs.md#rollback).
 
 ## Step 3: Confirm and roll back
 

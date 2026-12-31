@@ -51,8 +51,8 @@ psql "$PG_URL" -c "SELECT slot_name, slot_type, active, wal_status FROM pg_repli
 # View PGSync logs
 docker compose logs -f pgsync
 
-# View WAL monitoring logs (after cron is set up)
-tail -f logs/wal-check.log
+# View the last runs of the WAL monitor (docs/scheduled-jobs.md)
+grep check-wal job-logs/jobs.log | tail -n 5
 ```
 
 ## Overview
@@ -322,11 +322,7 @@ docker compose logs --tail=200 pgsync
 
 ### Crash check
 
-A crashed daemon is back within seconds, so `docker compose ps` shows it running. `scripts/check-pgsync.sh` compares the container's restart count and start time with its previous run, and scans the log written since then. It posts to `ALERT_WEBHOOK_URL`, the same webhook as the WAL monitor, and exits 2 for a crash or a stopped daemon, 1 for errors in the log. A restart alert also says when Postgres last started. If the database restarted since the previous run, as it does during DigitalOcean's weekly maintenance window or a failover, the alert title says so. Install it as a cron job next to the WAL monitor:
-
-```bash
-*/10 * * * * cd /root/opencouncil-tasks && ./scripts/check-pgsync.sh >> logs/pgsync-check.log 2>&1
-```
+A crashed daemon is back within seconds, so `docker compose ps` shows it running. `scripts/check-pgsync.sh` compares the container's restart count and start time with its previous run, and scans the log written since then. It posts to `ALERT_WEBHOOK_URL`, the same webhook as the WAL monitor, and exits 12 for a crash or a stopped daemon, 11 for errors in the log, and 3 when it could not send the alert. A restart alert also says when Postgres last started. If the database restarted since the previous run, as it does during DigitalOcean's weekly maintenance window or a failover, the alert title says so. `ops/crontab` runs it every 10 minutes ([Scheduled jobs](scheduled-jobs.md)).
 
 The first run only records the state.
 
@@ -422,7 +418,7 @@ During bootstrap, PGSync creates triggers on each monitored table:
 
 ## WAL Monitoring Setup
 
-This repo includes `scripts/check-wal.sh`, a small cron-friendly monitor that:
+This repo includes `scripts/check-wal.sh`, a small monitor for cron that:
 - computes **retained WAL** per replication slot,
 - warns when a slot is **inactive** or approaching limits,
 - sends alerts to `ALERT_WEBHOOK_URL` (Discord/Slack-compatible JSON).
@@ -465,60 +461,11 @@ WAL_CRITICAL_THRESHOLD_GB=15
 ./scripts/check-wal.sh
 ```
 
-### 4) Install as a cron job
+### 4) Schedule
 
-```bash
-mkdir -p logs
-crontab -e
-```
+`ops/crontab` runs the monitor every 4 hours. [Scheduled jobs](scheduled-jobs.md) explains how to change the time, how the file reaches the host, and where the output goes.
 
-Add (adjust path):
-
-```bash
-*/30 * * * * cd /root/opencouncil-tasks && ./scripts/check-wal.sh >> logs/wal-check.log 2>&1
-```
-
-This runs every 30 minutes. For higher-traffic production systems, you can use `*/5` (every 5 minutes).
-
-### 5) Set up log rotation
-
-The log file will grow indefinitely. Set up logrotate to manage it:
-
-```bash
-sudo tee /etc/logrotate.d/wal-check << 'EOF'
-/root/opencouncil-tasks/logs/wal-check.log {
-    daily
-    rotate 7
-    compress
-    missingok
-    notifempty
-}
-EOF
-```
-
-This keeps 7 days of logs, compressed.
-
-### 6) Verify cron is working
-
-```bash
-# Check cron job exists
-crontab -l | grep check-wal
-
-# Check when log was last updated (after 30+ minutes)
-ls -la logs/wal-check.log
-
-# Check system cron logs
-grep check-wal /var/log/syslog | tail -5
-```
-
-### 7) Read output
-
-```bash
-tail -f logs/wal-check.log
-grep -E "WARNING|CRITICAL|INFO" logs/wal-check.log
-```
-
-### 6) Test alerts (safe)
+### 5) Test alerts (safe)
 
 On a **non-production** DB, create a temporary slot and generate WAL:
 

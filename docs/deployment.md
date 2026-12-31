@@ -16,6 +16,7 @@ The `deploy` job sends the commit over SSH to `scripts/deploy.sh` on the server.
 3. Checks for running and queued tasks. Tasks live in memory, so a restart loses them. When there are any, the job tries again every minute: for 30 minutes on staging, for 2 hours on production. Then it fails, and nothing was restarted. Run the job again later.
 4. Replaces the `app` container only, and waits until the container runs the new image and `/health` answers.
 5. Puts the earlier image back when the new app does not start, and fails the job.
+6. On production, installs the [scheduled jobs](./scheduled-jobs.md) of the commit. When it cannot, for example because a person edited them on the server, the job shows a warning and does not fail. Remove the cause and run the job again: for a commit that already runs, the script does only this step.
 
 A task that arrives in the second between the check and the restart can still be lost. Only tasks are protected: an open upload, another open request and a CLI command in the container end with the restart.
 
@@ -57,7 +58,7 @@ The deploy does not touch PGSync, Redis or the log collector. The job shows a wa
 - `docker/pgsync` or the `pgsync` service: `/es-deploy` in the opencouncil repository, and [pgsync-setup.md](./pgsync-setup.md).
 - `docker/otelcol` or the `logs` service: `docker compose up -d --force-recreate logs` in the checkout ([logs.md](./logs.md)). Only when the `.env` there sets `COMPOSE_PROFILES=logs`: the command also starts a collector that is turned off.
 
-New variables go into the `.env` on the server before the merge that needs them. A deploy of a new commit reads the `.env` again; a new run of the same commit does nothing while the app answers. To apply a changed variable with no new commit, look at the running tasks first, because this loses them, and then run in the checkout:
+New variables go into the `.env` on the server before the merge that needs them. A deploy of a new commit reads the `.env` again; a new run of the same commit does not restart an app that answers. To apply a changed variable with no new commit, look at the running tasks first, because this loses them, and then run in the checkout:
 
 ```bash
 docker compose up -d --no-build --no-deps app
