@@ -1,5 +1,8 @@
 import { describe, it, expect, vi } from "vitest";
 import { createPipeline, type PipelineDeps } from "./pipeline.js";
+import { configureSinks, runWithTelemetry } from "../lib/telemetry/telemetry.js";
+import type { PhaseInfo } from "../lib/telemetry/context.js";
+import { newTaskControl, runWithTaskControl } from "../lib/taskControl.js";
 import type { Transcript, TranscriptWithSpeakerIdentification, DiarizationSpeaker } from "../types.js";
 
 const fakeDiarization = [{ start: 0, end: 10, speaker: "SPEAKER_00" }];
@@ -73,10 +76,10 @@ describe("createPipeline", () => {
         const download = deps.downloadYTV;
         deps.downloadYTV = async (...args) => ({ ...await download(...args), cleanup });
         const upload = deps.uploadToSpaces;
-        deps.uploadToSpaces = async (args, progress) => {
+        deps.uploadToSpaces = async (args) => {
             if (args.spacesPath === 'council-meeting-videos') await videoPending;
             expect(cleanup).not.toHaveBeenCalled();
-            return upload(args, progress);
+            return upload(args);
         };
         const diarize = deps.diarize;
         deps.diarize = async (...args) => {
@@ -216,15 +219,79 @@ describe("createPipeline", () => {
         expect(result.videoUrl).toBe(baseRequest.youtubeUrl);
     });
 
-    it("progress stages — onProgress called with expected stage names", async () => {
-        const deps = createStubDeps();
-        const pipeline = createPipeline(deps);
-        const onProgress = vi.fn();
+    it("steps — the parallel video upload shows only once nothing before it runs", async () => {
+        vi.useFakeTimers();
+        try {
+            const after = <T,>(ms: number, value: T) => new Promise<T>(resolve => { setTimeout(resolve, ms, value); });
+            const deps = createStubDeps({
+                downloadYTV: async (_args, step) => {
+                    const media = { audioOnly: "/tmp/audio.wav", combined: "/tmp/combined.mp4", source: { kind: "yt-dlp" as const }, mediaRewritten: false };
+                    await step('download', async count => { count(43, 100); await after(20_000, null); });
+                    await step('wait', () => after(20_000, null));
+                    await step('download', () => after(20_000, null));
+                    return step('prepare', () => after(20_000, media));
+                },
+                uploadToSpaces: async ({ files, spacesPath }) => after(spacesPath === "audio" ? 10 : 600_000, [files].flat().map(f => `https://cdn.example.com${f}`)),
+                diarize: () => after(20_000, { diarization: fakeDiarization, speakers: fakeSpeakers }),
+                splitAudioDiarization: () => after(20_000, [{ path: "/seg0.wav", startTime: 0 }]),
+                transcribe: async (_args, count) => { count(1, 2); return after(20_000, fakeTranscript); },
+                applyDiarization: () => after(20_000, fakeDiarizedTranscript),
+            });
+            const onProgress = vi.fn();
+            const done = createPipeline(deps)(baseRequest, onProgress);
+            await vi.runAllTimersAsync();
+            await done;
 
-        await pipeline(baseRequest, onProgress);
+            expect(onProgress.mock.calls.map(([stage, percent]) => `${stage} | ${percent}%`)).toEqual([
+                "Step 2 of 8: Download video | 43%",
+                "Step 1 of 8: Wait for the video source | 0%",
+                "Step 2 of 8: Download video | 0%",
+                "Step 3 of 8: Prepare audio | 0%",
+                "Step 4 of 8: Identify speakers | 0%",
+                "Step 5 of 8: Split audio | 0%",
+                "Step 6 of 8: Transcribe (1 of 2 segments) | 50%",
+                "Step 7 of 8: Match speakers to text | 0%",
+                "Step 8 of 8: Upload video | 0%",
+            ]);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
 
-        // The final "finished" stage is called directly
-        expect(onProgress).toHaveBeenCalledWith("finished", 100);
+    describe("the step that makes the Mux asset", () => {
+        const after = <T,>(ms: number, value: T) => new Promise<T>(resolve => { setTimeout(resolve, ms, value); });
+        /** Runs a transcription, and gives the seconds of each recorded "Upload video". */
+        const uploads = async (kind: "spaces" | "yt-dlp", createMuxAsset: PipelineDeps["createMuxAsset"], request = {}) => {
+            vi.useFakeTimers();
+            const ended: PhaseInfo[] = [];
+            configureSinks([{ name: "test", onPhaseEnd: (_run, phase) => { ended.push({ ...phase }); } }]);
+            try {
+                const deps = createStubDeps({
+                    downloadYTV: async () => ({ audioOnly: "/tmp/audio.wav", combined: "/tmp/combined.mp4", source: { kind } as never, mediaRewritten: false }),
+                    createMuxAsset,
+                });
+                const run = { taskType: "transcribe", taskVersion: 1, taskId: "t1", env: "development" as const };
+                const done = runWithTelemetry(run, () => createPipeline(deps)({ ...baseRequest, ...request }, vi.fn())).catch(() => { });
+                await vi.runAllTimersAsync();
+                await done;
+            } finally {
+                configureSinks(null);
+                vi.useRealTimers();
+            }
+            return ended.filter(p => p.name === "Upload video").map(p => (Date.parse(p.endedAt!) - Date.parse(p.startedAt)) / 1000);
+        };
+
+        it.each(["yt-dlp", "spaces"] as const)("lasts until Mux answers (%s)", async (kind) => {
+            expect(await uploads(kind, () => after(30_000, { playbackId: "p", assetId: "a" }))).toEqual([30]);
+        });
+
+        it.each(["yt-dlp", "spaces"] as const)("is recorded when Mux fails (%s)", async (kind) => {
+            expect(await uploads(kind, async () => { await after(30_000, null); throw new Error("Mux is down"); })).toEqual([30]);
+        });
+
+        it("does not run for a recording that is used as it is and gets no asset", async () => {
+            expect(await uploads("spaces", vi.fn(), { skipMux: true })).toEqual([]);
+        });
     });
 
     it("error propagation — when a task throws, the pipeline rejects", async () => {
@@ -246,7 +313,6 @@ describe("createPipeline", () => {
         // diarize should receive the audioUrl returned by uploadToSpaces
         expect(deps.diarize).toHaveBeenCalledWith(
             expect.objectContaining({ audioUrl: "https://cdn.example.com/audio-0.wav" }),
-            expect.any(Function),
         );
     });
 
@@ -260,6 +326,16 @@ describe("createPipeline", () => {
 
         // Mux asset was created (runs in parallel) and should be cleaned up
         expect(deps.createMuxAsset).toHaveBeenCalledOnce();
+        expect(deps.deleteMuxAsset).toHaveBeenCalledWith("mux-asset-id-456");
+    });
+
+    it("Mux cleanup — deletes the asset of a run that is cancelled in its last step", async () => {
+        const control = newTaskControl("t1");
+        const deps = createStubDeps({
+            applyDiarization: vi.fn(async () => { control.cancel.abort(); return fakeDiarizedTranscript; }),
+        });
+
+        await expect(runWithTaskControl(control, () => createPipeline(deps)(baseRequest, vi.fn()))).rejects.toThrow("Task t1 cancelled");
         expect(deps.deleteMuxAsset).toHaveBeenCalledWith("mux-asset-id-456");
     });
 
@@ -293,7 +369,6 @@ describe("createPipeline", () => {
         // splitAudioDiarization receives the audioOnly file path and diarization
         expect(deps.splitAudioDiarization).toHaveBeenCalledWith(
             expect.objectContaining({ file: "/tmp/audio.wav", diarization: fakeDiarization }),
-            expect.any(Function),
         );
 
         // transcribe receives segments with URLs from uploadToSpaces — one per segment

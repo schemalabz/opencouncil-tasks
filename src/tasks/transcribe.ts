@@ -1,4 +1,4 @@
-import { Task } from "./pipeline.js";
+import type { Count } from "./defineTask.js";
 import dotenv from 'dotenv';
 import { CityLanguage, Transcript } from "../types.js";
 import { scribeTranscriber, MAX_TRANSCRIPTION_SEGMENT_DURATION_SECONDS } from "../lib/ScribeTranscribe.js";
@@ -39,7 +39,7 @@ const combineTranscripts = (transcripts: Transcript[]): Transcript => {
     return combinedTranscript;
 }
 
-export const transcribe: Task<TranscribeArgs, Transcript> = async ({ segments, language }, onProgress) => {
+export const transcribe = async ({ segments, language }: TranscribeArgs, count: Count): Promise<Transcript> => {
     let completedSegments = 0;
     const totalSegments = segments.length;
     const startedAt = Date.now();
@@ -64,11 +64,12 @@ export const transcribe: Task<TranscribeArgs, Transcript> = async ({ segments, l
 
         completedSegments++;
         log(`${segmentLabel(index)} done (${completedSegments}/${totalSegments} segments complete)`);
-        onProgress("transcribing", (completedSegments / totalSegments) * 100);
+        count(completedSegments, totalSegments);
         return { ...transcript, start };
     };
 
     log(`transcribing ${totalSegments} segments`);
+    count(0, totalSegments);
 
     // One segment exhausting its retries must not discard the others: by this
     // point the expensive download/diarization work is already done, so give

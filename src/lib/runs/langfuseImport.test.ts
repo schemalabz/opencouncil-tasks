@@ -43,6 +43,13 @@ describe('runFromLangfuseTrace', () => {
         expect(state.phases.map(p => p.name)).toEqual(['Phase 3: Enrichment']);
     });
 
+    it('keeps the mark of a phase that failed', () => {
+        const [phase] = state.phases;
+        expect(phase.failed).toBeUndefined();
+        const failed = runFromLangfuseTrace({ ...trace, observations: trace.observations.map(o => o.id === phase.id ? { ...o, level: 'ERROR' } : o) });
+        expect(failed.state.phases[0].failed).toBe(true);
+    });
+
     it('keeps each generation verbatim with its phase, the system prompt stored as a blob', () => {
         const ctx = state.calls.find(c => c.callId === 'gen-1')!;
         expect(ctx).toMatchObject({ label: 'subject-context-search:Κάγκελα', phase: 'Phase 3: Enrichment', importedFrom: 'langfuse' });

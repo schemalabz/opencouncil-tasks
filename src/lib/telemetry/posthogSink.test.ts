@@ -45,7 +45,7 @@ describe('createPosthogSink', () => {
     it('sends one run as a trace, a phase span and generations parented to the phase', async () => {
         const { sent, send, events } = spySend();
         configureSinks([createPosthogSink({ send })!]);
-        await runWithTelemetry({ ...start, traceId: 'f'.repeat(32) }, async () => {
+        await runWithTelemetry({ ...start, traceId: 'f'.repeat(32), queuedMs: 90_500 }, async () => {
             await withPhase('Phase 1', async () => { emitCall(call('one')); emitCall(call('two')); });
         });
 
@@ -69,7 +69,7 @@ describe('createPosthogSink', () => {
             $ai_output_choices: [{ role: 'assistant', content: 'out' }],
             effort: 'low', cache_key: 'key-one', $ai_stop_reason: 'end_turn',
         });
-        expect(byType('$ai_trace')[0].properties).toMatchObject({ $ai_span_name: 'summarize', $ai_is_error: false });
+        expect(byType('$ai_trace')[0].properties).toMatchObject({ $ai_span_name: 'summarize', $ai_is_error: false, queue_wait_seconds: 90.5 });
 
         for (const e of all) {
             expect(e.distinct_id).toBe('opencouncil-tasks');
@@ -81,6 +81,17 @@ describe('createPosthogSink', () => {
         }
         expect(sent.filter(s => s.path === '/i/v0/ai/batch/').flatMap(s => s.body.batch).every(e => e.event === '$ai_generation')).toBe(true);
         expect(sent.filter(s => s.path === '/batch/').flatMap(s => s.body.batch).map(e => e.event).sort()).toEqual(['$ai_span', '$ai_trace']);
+    });
+
+    it('marks the span of the phase that failed as an error', async () => {
+        const { send, events } = spySend();
+        configureSinks([createPosthogSink({ send })!]);
+        await runWithTelemetry(start, async () => {
+            await withPhase('Download', async () => { });
+            await withPhase('Diarize', async () => { throw new Error('no speakers'); });
+        }).catch(() => { });
+        const spans = events().filter(e => e.event === '$ai_span').map(e => [e.properties.$ai_span_name, e.properties.$ai_is_error]);
+        expect(spans).toEqual([['Download', false], ['Diarize', true]]);
     });
 
     it('puts cost only on generations, split input/output and halved for batch calls', async () => {

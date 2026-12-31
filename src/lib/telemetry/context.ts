@@ -33,10 +33,19 @@ export type RunInfo = {
     eval?: { runId: string; caseId: string; rep: number };
     /** Who started an eval or CLI run (git user, else OS user); unset on server runs. */
     by?: string;
+    /** How long the task waited for a free worker before it started, which its own duration leaves out; unset outside the server. */
+    queuedMs?: number;
     startedAt: string;
 };
 
-export type PhaseInfo = { id: string; name: string; startedAt: string; endedAt?: string };
+export type PhaseInfo = {
+    id: string;
+    name: string;
+    startedAt: string;
+    endedAt?: string;
+    /** Set when the phase threw, also when the run went on without it. A phase that a cancel stopped did not fail. */
+    failed?: true;
+};
 
 export type RunState = {
     run: RunInfo;

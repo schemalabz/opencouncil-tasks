@@ -10,11 +10,7 @@ You are creating a new task in the opencouncil-tasks codebase. Follow these inst
 
 ## Task Structure
 
-Each task in this codebase is a function of type `Task<Args, Ret>`:
-
-```typescript
-type Task<Args, Ret> = (args: Args, onProgress: (stage: string, progressPercent: number) => void) => Promise<Ret>;
-```
+Each task is made with `defineTask(steps, run)` (`src/tasks/defineTask.ts`): an ordered list of steps, and the work that runs them. The registry accepts nothing else. The helper reports the current step to the app and records the duration of each step.
 
 ## Steps to Create a New Task
 
@@ -53,34 +49,39 @@ Create `src/tasks/yourTaskName.ts`:
 
 ```typescript
 import { YourTaskRequest, YourTaskResult } from "../types.js";
-import { Task } from "./pipeline.js";
+import { defineTask } from "./defineTask.js";
 
-export const yourTaskName: Task<YourTaskRequest, YourTaskResult> = async (request, onProgress) => {
-    console.log("Starting yourTaskName:", {
-        // Log relevant request info (not sensitive data)
+export const yourTaskName = defineTask({
+    fetch: { label: 'Fetch documents' },
+    read: { label: 'Read documents', unit: 'documents' },
+}, async (request: YourTaskRequest, step): Promise<YourTaskResult> => {
+    const documents = await step('fetch', () => fetchDocuments(request.someInput));
+
+    const texts = await step('read', async count => {
+        const texts: string[] = [];
+        for (const document of documents) {
+            count(texts.length, documents.length);
+            texts.push(await readDocument(document));
+        }
+        return texts;
     });
 
-    onProgress("initializing", 10);
-
-    // Implementation here...
-
-    onProgress("processing", 50);
-
-    // More implementation...
-
-    onProgress("complete", 100);
-
-    return {
-        // Result object matching YourTaskResult
-    };
-};
+    return { someOutput: texts.join('\n') };
+});
 ```
+
+**Steps:**
+- All work that can take more than a few seconds is inside a step. Time outside a step is recorded nowhere, and the page keeps showing the step before it.
+- Split where the time or the cause of a failure differs: a wait, a download and a model call are three steps.
+- The label says what happens, in English, in the words of the person who watches: "Read transcript", not "Phase 1".
+- Give a `unit` (plural) to a step that repeats over items, and call `count(done, total)` as they finish. It throws in a cancelled task, so a call inside an event or stream handler needs a `try`.
+- Order the steps as they run. When two overlap, the first in the list is shown, so work that runs beside the others goes last. Await it before the task returns.
+- Two runs of the same step must not overlap: the first one to end takes the step off the page. For parallel items, open the step once and count the items inside it.
+- When you change a task, check that its steps still describe it. A new label starts a new series in PostHog.
 
 **Rules:**
 - Use `.js` extensions in imports (ESM requirement)
-- Import `Task` type from `./pipeline.js`
 - Export a named constant matching the filename
-- Call `onProgress` at meaningful stages
 - Log important info at start for debugging
 
 ### 3. Register the Task (`src/tasks/registry.ts`, `src/server.ts`)
@@ -173,7 +174,7 @@ export const serviceClient = new ServiceClient();
 ## Checklist Before Completing
 
 - [ ] Types defined in `src/types.ts`
-- [ ] Task implementation in `src/tasks/yourTaskName.ts`
+- [ ] Task implementation in `src/tasks/yourTaskName.ts`, with all slow work inside a step
 - [ ] Task in `TASKS` (`src/tasks/registry.ts`) and its endpoint in `src/server.ts`
 - [ ] CLI command added (if applicable)
 - [ ] Unit tests for pure functions

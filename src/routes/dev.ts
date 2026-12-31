@@ -26,8 +26,6 @@ router.post('/test-upload', async (req: express.Request, res: express.Response) 
         const result = await uploadToSpaces({
             files: [testFilePath],
             spacesPath: 'dev-test'
-        }, (stage, progress) => {
-            console.log(`📤 Upload progress: ${stage} - ${progress}%`);
         });
         
         console.log('✅ Upload successful!');

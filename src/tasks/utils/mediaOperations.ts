@@ -3,6 +3,7 @@ import crypto from "crypto";
 import { childEnv } from '../../lib/childEnv.js';
 import { runChild, runFfmpeg } from '../../lib/childProcess.js';
 import { getTaskControl, isCancellation, throwIfCancelled } from '../../lib/taskControl.js';
+import type { RunStep } from '../defineTask.js';
 import { assertFetchableUrl } from '../../lib/fetchableUrl.js';
 import { loggableUrl } from './mediaSource.js';
 import fs from "fs";
@@ -656,6 +657,9 @@ export const getFileParts = async (
     return outputFilePath;
 };
 
+/** The parts of splitAndUploadMedia, for a task that shows them as steps of its own. */
+export type MediaCutRunStep = RunStep<'download' | 'render' | 'upload'>;
+
 /**
  * Split media file and upload result to DigitalOcean Spaces
  */
@@ -664,7 +668,7 @@ export const splitAndUploadMedia = async (
     type: MediaType,
     segments: SplitMediaFileRequest["parts"][number]["segments"],
     spacesPath: string,
-    onProgress,
+    step: MediaCutRunStep,
     videoFilters?: string,
 ) => {
     // Validate file extension
@@ -677,24 +681,18 @@ export const splitAndUploadMedia = async (
     }
 
     // Download the file
-    onProgress("downloading", 10);
-    const inputFile = await downloadFile(mediaUrl);
+    const inputFile = await step('download', () => downloadFile(mediaUrl));
 
     // Split the media
-    onProgress("splitting", 30);
-    const outputFilePath = await getFileParts(inputFile, segments, type, videoFilters);
+    const outputFilePath = await step('render', () => getFileParts(inputFile, segments, type, videoFilters));
 
     let uploadedUrl: string;
     try {
         // Upload to DO Spaces
-        onProgress("uploading", 50);
-        const uploadedUrls = await uploadToSpaces(
-            {
-                files: [outputFilePath],
-                spacesPath: spacesPath || `${type}-parts`,
-            },
-            onProgress,
-        );
+        const uploadedUrls = await step('upload', () => uploadToSpaces({
+            files: [outputFilePath],
+            spacesPath: spacesPath || `${type}-parts`,
+        }));
 
         if (uploadedUrls.length !== 1) {
             throw new Error(`Expected 1 uploaded URL, got ${uploadedUrls.length}!`);
@@ -714,8 +712,6 @@ export const splitAndUploadMedia = async (
     const duration = segments.reduce((total, segment) => {
         return total + (segment.endTimestamp - segment.startTimestamp);
     }, 0);
-
-    onProgress("complete", 100);
 
     return {
         url: uploadedUrl,

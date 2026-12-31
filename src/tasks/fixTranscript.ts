@@ -1,6 +1,6 @@
 import { AuthorityType, CityLanguage, FixTranscriptResult } from "../types.js";
 import { FixTranscriptRequest } from "../types.js";
-import { Task } from "../tasks/pipeline.js";
+import { defineTask, type Count } from "./defineTask.js";
 import { addUsage, aiChat, NO_USAGE, ResultWithUsage } from "../lib/ai.js";
 import { authorityTerms, DEFAULT_AUTHORITY_TYPE } from "../lib/authority.js";
 import { getLanguageConfig } from "../lib/language.js";
@@ -123,14 +123,17 @@ export function applyCorrections(
 /** The text corrections alone, one call per speaker segment: the first half of fixTranscript. */
 export async function correctTranscript(
     request: FixTranscriptRequest,
-    onProgress: (stage: string, progress: number) => void = () => {}
+    count: Count
 ): Promise<ResultWithUsage<FixTranscriptResult['updateUtterances']>> {
     // A caller that predates `people` still sends them grouped by party.
     const partiesWithPeople = request.people ? groupPeopleByParty(request.people) : request.partiesWithPeople ?? [];
-    return fixSpeakerSegments(request.transcript, request.cityName, request.cityLanguage, request.authorityType, partiesWithPeople, request.agendaItems ?? [], onProgress);
+    return fixSpeakerSegments(request.transcript, request.cityName, request.cityLanguage, request.authorityType, partiesWithPeople, request.agendaItems ?? [], count);
 }
 
-export const fixTranscript: Task<FixTranscriptRequest, FixTranscriptResult> = async (request, onProgress) => {
+export const fixTranscript = defineTask({
+    correct: { label: 'Correct transcript', unit: 'segments' },
+    speakers: { label: 'Identify speakers' },
+}, async (request: FixTranscriptRequest, step): Promise<FixTranscriptResult & { usage: typeof NO_USAGE }> => {
     const { transcript, cityName, cityLanguage } = request;
     console.log(`Fixing transcript for ${cityName} (${cityLanguage}) with ${transcript.length} segments`);
     const inputUtterances = transcript.flatMap(s => s.utterances.map(u => u.text)).length;
@@ -139,9 +142,8 @@ export const fixTranscript: Task<FixTranscriptRequest, FixTranscriptResult> = as
     // produce. Raw transcription mangles names, and names are what the
     // identification goes by. The corrected text is also what readers and
     // reviewers see, so the quotes in the hints match the transcript.
-    const allResults = await correctTranscript(request, onProgress);
-    onProgress("identifying speakers", 0);
-    const identified = await identifyTranscriptSpeakers({ ...request, transcript: applyCorrections(transcript, allResults.result) });
+    const allResults = await step('correct', count => correctTranscript(request, count));
+    const identified = await step('speakers', () => identifyTranscriptSpeakers({ ...request, transcript: applyCorrections(transcript, allResults.result) }));
     const usage = addUsage(allResults.usage, identified.usage);
     const markedUncertain = allResults.result.filter(r => r.markUncertain).length;
     console.log(`Proposing ${allResults.result.length} updates (${allResults.result.length / inputUtterances * 100}%), ${markedUncertain} marked uncertain`);
@@ -156,7 +158,7 @@ export const fixTranscript: Task<FixTranscriptRequest, FixTranscriptResult> = as
         unlistedSpeakerHints: identified.result?.unlistedSpeakerHints,
         usage,
     };
-};
+});
 
 async function processSpeakerSegment(
     segment: FixTranscriptRequest['transcript'][0],
@@ -229,12 +231,13 @@ async function fixSpeakerSegments(
     authorityType: AuthorityType | undefined,
     partiesWithPeople: PartyNames,
     agendaItems: { name: string }[],
-    onProgress: (stage: string, progress: number) => void
+    count: Count
 ): Promise<ResultWithUsage<FixTranscriptResult['updateUtterances']>> {
     const allResults: FixTranscriptResult['updateUtterances'] = [];
     let processedCount = 0;
 
     let usage = NO_USAGE;
+    count(0, speakerSegments.length);
 
     // Process segments in batches
     for (let i = 0; i < speakerSegments.length; i += MAX_PARALLEL_API_CALLS) {
@@ -246,7 +249,7 @@ async function fixSpeakerSegments(
         const batchResults = await Promise.all(batchPromises);
         processedCount += batch.length;
         console.log(`Processed ${processedCount} of ${speakerSegments.length} speaker segments (${processedCount / speakerSegments.length * 100}%)`);
-        onProgress("processing speaker segments", processedCount / speakerSegments.length);
+        count(processedCount, speakerSegments.length);
 
         for (const results of batchResults) {
             allResults.push(...results.result);

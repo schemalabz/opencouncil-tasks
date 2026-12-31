@@ -8,14 +8,12 @@ import {
     Subject,
     DiscussionStatus
 } from "../types.js";
-import { Task } from "./pipeline.js";
+import { defineTask } from "./defineTask.js";
 import dotenv from 'dotenv';
 import { IdCompressor, extractMeetingId } from "../utils.js";
 import { enrichSubjectData, type EnrichmentInput } from "../lib/subjectEnrichment.js";
-import { throwIfCancelled } from "../lib/taskControl.js";
 import { compressIds, decompressIds } from "./summarize/compression.js";
 import { logUsage, logMultiPhaseUsage } from "../lib/usageLogging.js";
-import { withPhaseSpan } from "../lib/observability.js";
 import { processBatchesWithState } from "./summarize/batchProcessing.js";
 import { generateSpeakerContributions } from "./summarize/speakerContributions.js";
 import { applyWrittenSubjects, writeSubjectDescriptions } from "./summarize/subjectDescriptions.js";
@@ -23,7 +21,13 @@ import { mergeSubjects } from "./summarize/mergeSubjects.js";
 import { SubjectInProgress } from "./summarize/types.js";
 dotenv.config();
 
-export const summarize: Task<SummarizeRequest, SummarizeResult> = async (request, onProgress) => {
+export const summarize = defineTask({
+    read: { label: 'Read transcript', unit: 'batches' },
+    merge: { label: 'Merge subjects' },
+    contributions: { label: 'Speaker contributions', unit: 'subjects' },
+    descriptions: { label: 'Subject descriptions' },
+    enrich: { label: 'Enrichment', unit: 'subjects' },
+}, async (request: SummarizeRequest, step): Promise<SummarizeResult> => {
     const meetingId = extractMeetingId(request.callbackUrl);
 
     console.log('═══════════════════════════════════════════════════════════');
@@ -50,10 +54,8 @@ export const summarize: Task<SummarizeRequest, SummarizeResult> = async (request
     // Phase 1: Unified batch processing (replaces two-pass system)
     console.log('');
     console.log('📝 PHASE 1: Batch Processing');
-    onProgress("batch_processing", 0);
     let { speakerSegmentSummaries, subjects, allUtteranceStatuses, usage: phase1Usage, resolvedModel: phase1Model, batchMode: phase1Batch } =
-        await withPhaseSpan('Phase 1: Batch Processing', () =>
-            processBatchesWithState(compressedRequest, idCompressor, onProgress));
+        await step('read', count => processBatchesWithState(compressedRequest, idCompressor, count));
 
     console.log(`✅ Batch processing complete:`);
     console.log(`   • Speaker segment summaries: ${speakerSegmentSummaries.length}`);
@@ -64,8 +66,7 @@ export const summarize: Task<SummarizeRequest, SummarizeResult> = async (request
     // Phase 1.5: Merge duplicate/fragmented subjects across batches
     console.log('');
     console.log('🔀 PHASE 1.5: Subject Merge');
-    onProgress("subject_merge", 0);
-    const mergeResult = await withPhaseSpan('Phase 1.5: Subject Merge', () =>
+    const mergeResult = await step('merge', () =>
         mergeSubjects(subjects, allUtteranceStatuses, request.authorityType));
     subjects = mergeResult.subjects;
     allUtteranceStatuses = mergeResult.allUtteranceStatuses;
@@ -76,12 +77,10 @@ export const summarize: Task<SummarizeRequest, SummarizeResult> = async (request
         console.log(`   Subjects after merge: ${subjects.length}`);
     }
     logUsage('Phase 1.5 tokens', phase1_5Usage);
-    onProgress("subject_merge", 1);
 
     // Phase 2: Generate speaker contributions from discussion ranges
     console.log('');
     console.log('💬 PHASE 2: Speaker Contributions');
-    onProgress("speaker_contributions", 0);
     let phase2Usage = NO_USAGE;
     let phase2Model: string | undefined;
     let phase2Batch: boolean | undefined;
@@ -109,7 +108,7 @@ export const summarize: Task<SummarizeRequest, SummarizeResult> = async (request
     }
 
     let completedCount = 0;
-    await withPhaseSpan('Phase 2: Speaker Contributions', () => Promise.all(
+    await step('contributions', count => Promise.all(
         subjects.filter(s => s.discussedIn === null).map(async (subject) => {
             console.log(`   Processing subject: "${subject.name}"`);
             const result = await generateSpeakerContributions(
@@ -128,7 +127,7 @@ export const summarize: Task<SummarizeRequest, SummarizeResult> = async (request
                 phase2Batch = result.batchMode;
             }
             completedCount++;
-            onProgress("speaker_contributions", completedCount / primarySubjects.length);
+            count(completedCount, primarySubjects.length);
             console.log(`      → [${completedCount}/${primarySubjects.length}] Generated ${result.contributions.length} speaker contributions for "${subject.name}"`);
         })
     ));
@@ -138,7 +137,7 @@ export const summarize: Task<SummarizeRequest, SummarizeResult> = async (request
 
     // Phase 2.5: the description and the notification importance of every discussed subject, from
     // all its speech. It runs beside the enrichment, which still reads the Phase 1 description.
-    const descriptionsDone = withPhaseSpan('Phase 2.5: Subject Descriptions', () => writeSubjectDescriptions(
+    const descriptionsDone = step('descriptions', () => writeSubjectDescriptions(
         subjects,
         allUtteranceStatuses,
         compressedRequest.transcript,
@@ -148,22 +147,18 @@ export const summarize: Task<SummarizeRequest, SummarizeResult> = async (request
         request.cityLanguage
     ));
 
-    // The enrichment can end the task first. Then nobody awaits the descriptions, and their failure
-    // would end the server.
-    descriptionsDone.catch(() => { });
-
     // Phase 3: Enrichment (geocode, context, final summary, importance)
     console.log('');
     console.log('🔍 PHASE 3: Enrichment (geocoding, context, summaries)');
-    onProgress("enrichment", 0);
+    let enrichedCount = 0;
     let phase3Usage = NO_USAGE;
     let phase3Model: string | undefined;
     let phase3Batch: boolean | undefined;
-    const enrichmentResults = await withPhaseSpan('Phase 3: Enrichment', () => Promise.all(
+    const enrichmentResults = await step('enrich', count => Promise.all(
         subjects.map((s, i) => {
             return enrichSubject(s, request.cityName, request.cityLanguage, request.country, request.administrativeBodyName, request.date, request.authorityType).then(result => {
                 console.log(`   Enriched subject ${i + 1}/${subjects.length}: "${result.result.name}"`);
-                onProgress("enrichment", (i + 1) / subjects.length);
+                count(++enrichedCount, subjects.length);
                 return result;
             });
         })
@@ -183,8 +178,6 @@ export const summarize: Task<SummarizeRequest, SummarizeResult> = async (request
     logUsage('Phase 3 tokens', phase3Usage);
 
     const descriptions = await descriptionsDone;
-    // Both steps keep going when one call fails, and no progress report follows them.
-    throwIfCancelled();
     applyWrittenSubjects(enrichedSubjects, subjects, descriptions.written);
     console.log(`✅ Descriptions and importance written for ${descriptions.written.size} discussed subjects`);
     logUsage('Phase 2.5 tokens', descriptions.usage);
@@ -299,7 +292,7 @@ export const summarize: Task<SummarizeRequest, SummarizeResult> = async (request
         subjects: enrichedSubjects,
         utteranceDiscussionStatuses: allUtteranceStatuses
     }, idCompressor);
-};
+});
 
 // Enrichment phase
 async function enrichSubject(

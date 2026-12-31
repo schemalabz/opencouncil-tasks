@@ -199,7 +199,7 @@ sequenceDiagram
   - resolveForOrientation(preset, frame) merges that group once per render; it is the only place orientation is considered, so a value set in one place cannot silently diverge between formats
 
 ### Key Functions & Utilities
-- Orchestration: generateHighlight(request, onProgress)
+- Orchestration: generateHighlight, steps download → captions → render → upload
   - bridgeUtteranceGaps(utterances, maxGapSeconds) - bridge small gaps between utterances
   - mergeConsecutiveSegments(segments) - merge consecutive segments to optimize FFmpeg operations
 - Media ops (src/tasks/utils/mediaOperations.ts):
@@ -208,7 +208,7 @@ sequenceDiagram
   - generateSocialFilter(options, inputVideoWidth, inputVideoHeight)
   - normalizeUtteranceTimestamps(utterances) - source-video time → clip-local ms
   - getFileParts(filePath, segments, type, videoFilters?) - trim/concat (+ optional filters) to one file
-  - splitAndUploadMedia(mediaUrl, type, segments, spacesPath, onProgress, videoFilters?)
+  - splitAndUploadMedia(mediaUrl, type, segments, spacesPath, step, videoFilters?)
   - downloadFile(url)
 - Alignment (src/lib/ElevenLabsAlign.ts):
   - forcedAlign(audioPath, text) - POST to ElevenLabs, one retry, throws AlignmentError
@@ -223,6 +223,6 @@ sequenceDiagram
 ### Data Flow & State Management
 - Stateless per request; no persistent state.
 - Temporary files under DATA_DIR: downloaded video, extracted clip audio (deleted after captions are built), rendered `.ass` (deleted on success, left in place on failure for debugging).
-- Each request composes an independent FFmpeg command; progress reported via onProgress.
+- Each request composes an independent FFmpeg command; progress reported per step.
 - Alignment fallback ladder: alignment failure interpolates everything; an unpaired token or high mean loss interpolates only that utterance — a render never fails due to alignment.
 - Fallback logic: missing resolution/aspect ratio presets fall back to the first available preset.

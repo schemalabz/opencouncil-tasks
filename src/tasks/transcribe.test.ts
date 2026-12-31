@@ -39,9 +39,11 @@ describe("transcribe", () => {
             .mockRejectedValueOnce(new Error("Scribe API returned 429"))
             .mockResolvedValueOnce(fakeTranscript("δύο"));
 
-        const result = await transcribe({ segments }, () => { });
+        const count = vi.fn();
+        const result = await transcribe({ segments }, count);
 
         expect(mockTranscribe).toHaveBeenCalledTimes(3);
+        expect(count.mock.calls).toEqual([[0, 2], [1, 2], [2, 2]]);
         expect(result.transcription.full_transcript).toContain("ένα");
         expect(result.transcription.full_transcript).toContain("δύο");
     });

@@ -1,6 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { addUsage, NO_USAGE } from '../../lib/ai.js';
 import { throwIfCancelled } from '../../lib/taskControl.js';
+import type { Count } from '../defineTask.js';
 import { ExtractedDecisionResult } from '../../types.js';
 import {
     extractDecisionFromPdf,
@@ -47,7 +48,7 @@ const BATCH_SIZE = 5;
 export async function extractDecisionsFromPdfs(
     subjects: ExtractionSubject[],
     people: PersonForMatching[],
-    onProgress: (stage: string, percent: number) => void,
+    count: Count,
     mayorId?: string,
     skipCache?: boolean,
     /** The body's conventions as sentences for the prompt (rendered by opencouncil from its glossary). */
@@ -73,6 +74,7 @@ export async function extractDecisionsFromPdfs(
     // --- Phase 1: Extract all PDFs (batched for concurrency) ---
     const extractions: { subjectId: string; agendaItemIndex: number | null; raw: RawExtractedDecision; usage: Anthropic.Messages.Usage; fromCache: boolean; readWarnings: DecisionWarning[] }[] = [];
     let completed = 0;
+    count(0, subjects.length);
 
     for (let i = 0; i < subjects.length; i += BATCH_SIZE) {
         const batch = subjects.slice(i, i + BATCH_SIZE);
@@ -114,12 +116,10 @@ export async function extractDecisionsFromPdfs(
         }
 
         completed += batch.length;
-        const progressPercent = (completed / subjects.length) * 100;
-        onProgress(`extracted ${completed}/${subjects.length} PDFs`, progressPercent);
+        count(completed, subjects.length);
     }
 
     // --- Phase 2: Meeting-level name matching ---
-    onProgress('matching members', 100);
 
     // Collect all unique raw names across all decisions + attendance changes
     const allRawNames = new Set<string>();

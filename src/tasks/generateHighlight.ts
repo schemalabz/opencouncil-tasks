@@ -2,7 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { createMuxAsset } from "../lib/mux.js";
 import { GenerateHighlightRequest, GenerateHighlightResult } from "../types.js";
-import { Task } from "./pipeline.js";
+import { defineTask } from "./defineTask.js";
 import {
   splitAndUploadMedia,
   assertSocialOptions,
@@ -124,10 +124,12 @@ export function bridgeUtteranceGaps(
   return { segments: mergedSegments, adjustedUtterances };
 }
 
-export const generateHighlight: Task<
-  GenerateHighlightRequest,
-  GenerateHighlightResult
-> = async (request, onProgress) => {
+export const generateHighlight = defineTask({
+  download: { label: 'Download video' },
+  captions: { label: 'Prepare captions' },
+  render: { label: 'Render video' },
+  upload: { label: 'Upload video' },
+}, async (request: GenerateHighlightRequest, step): Promise<GenerateHighlightResult> => {
   const { media, parts, render } = request;
 
   // Refuse a bad request before the source video is downloaded.
@@ -142,7 +144,7 @@ export const generateHighlight: Task<
   let inputVideoHeight: number | undefined;
   if (media.type === 'video') {
     try {
-      const localPath = await downloadFile(media.videoUrl);
+      const localPath = await step('download', () => downloadFile(media.videoUrl));
       const res = await getVideoResolution(localPath);
       inputVideoWidth = res.width;
       inputVideoHeight = res.height;
@@ -154,12 +156,6 @@ export const generateHighlight: Task<
 
   for (let i = 0; i < parts.length; i++) {
     const part = parts[i];
-    const partProgress = (current: number) => {
-      onProgress(
-        `processing highlight ${i + 1}/${parts.length}`,
-        5 + (i / parts.length) * 90 + current / parts.length * 0.9
-      );
-    };
 
     // Convert utterances to segments for media splitting, bridging small gaps
     // to avoid jarring cuts while keeping captions/overlays in sync
@@ -177,7 +173,6 @@ export const generateHighlight: Task<
 
     if (isSocial) {
       console.log(`⏱️  Starting social media transformation...`);
-      partProgress(10);
     }
 
     // Step 1: Social transformation (if needed)
@@ -191,7 +186,6 @@ export const generateHighlight: Task<
         zoomFactor: social.zoomFactor ?? 1.0,
       };
       baseFilter = generateSocialFilter(socialOptions, inputVideoWidth || 1280, inputVideoHeight || 720);
-      partProgress(15);
     }
 
     // Steps 2-3: word-timed captions + speaker chip, burned via one ASS file.
@@ -203,9 +197,8 @@ export const generateHighlight: Task<
     // the styling that produced it, even after the config file changes.
     let captionStyle: string | undefined;
     let captionPresetHash: string | undefined;
-    if (render.includeCaptions || render.includeSpeakerOverlay) {
+    const prepareCaptions = async () => {
       const localVideoPath = await downloadFile(media.videoUrl);
-      partProgress(isSocial ? 16 : 8);
 
       const normalized = normalizeUtteranceTimestamps(adjustedUtterances);
       const utterancesForCaptions: UtteranceForCaptions[] = normalized.map((n, i) => ({
@@ -223,7 +216,6 @@ export const generateHighlight: Task<
         const clipAudioPath = await getFileParts(localVideoPath, segments, 'audio');
 
         try {
-          partProgress(isSocial ? 18 : 12);
           let aligned: AlignedWord[] | null = null;
           try {
             aligned = await forcedAlign(clipAudioPath, utterancesForCaptions.map(u => u.text).join(' '));
@@ -273,7 +265,8 @@ export const generateHighlight: Task<
       console.log(`📝 Captions: preset '${presetId}', ${timeline.pages.length} pages, ${timeline.speakerSpans.length} speaker spans → ${assPath}`);
 
       captionFilter = `subtitles=filename='${assPath}':fontsdir='${getFontsDir()}'`;
-    }
+    };
+    if (render.includeCaptions || render.includeSpeakerOverlay) await step('captions', prepareCaptions);
 
     // Combine all filters in the correct order (captions burn AFTER the social transform)
     const filterParts = [baseFilter, captionFilter].filter(f => f.length > 0);
@@ -283,21 +276,17 @@ export const generateHighlight: Task<
     }
 
     // Apply combined filters to media processing pipeline
-    const progressStart = isSocial ? 20 : 15;
-    const progressRange = 100 - progressStart - 5; // Leave 5% for final steps
-    
     let keepCaptionsFile = false;
     try {
       if (captionsFile) {
         await fs.promises.writeFile(captionsFile.path, captionsFile.content, 'utf-8');
-        partProgress(isSocial ? 20 : 15);
       }
       result = await splitAndUploadMedia(
         media.videoUrl,
         media.type,
         segments,
         `highlights`,
-        (_stage, progress) => partProgress(progressStart + progress * (progressRange / 100)),
+        step,
         videoFilters
       );
     } catch (err) {
@@ -321,16 +310,13 @@ export const generateHighlight: Task<
 
     // Generate Mux playback ID for video highlights
     if (media.type === "video") {
-      const muxResult = await createMuxAsset(result.url);
+      const muxResult = await step('upload', () => createMuxAsset(result.url));
       highlightResult.muxPlaybackId = muxResult.playbackId;
       highlightResult.muxAssetId = muxResult.assetId;
-      partProgress(95);
     }
 
     results.push(highlightResult);
   }
 
-  onProgress(`processing complete`, 100);
-
   return { parts: results };
-}; 
+}); 

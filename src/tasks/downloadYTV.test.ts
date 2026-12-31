@@ -8,7 +8,7 @@ import {
   offlineSource, formatBytes, parseLoudnormStats, needsLoudnormCorrection, isSilentAudio,
   downloadUntilComplete, isCachedMediaFor, parseVideoStartShift, buildRewriteArgs,
   parseFrameSeconds, isVideoStartShifted,
-  type CompleteDownloadDeps, type CompleteDownloadConfig, type RawVideo,
+  type CompleteDownloadDeps, type CompleteDownloadConfig, type MediaRunStep, type RawVideo,
 } from './downloadYTV.js';
 import { isPermanentMediaError } from './utils/mediaSource.js';
 
@@ -336,7 +336,7 @@ describe('downloadUntilComplete', () => {
   it('returns the raw download immediately when it is already complete (D ≈ M)', async () => {
     const deps = makeDeps();
 
-    const result = await downloadUntilComplete('https://youtu.be/dQw4w9WgXcQ', deps, CONFIG, () => {});
+    const result = await downloadUntilComplete('https://youtu.be/dQw4w9WgXcQ', deps, CONFIG);
 
     expect(result).toEqual(RAW);
     expect(deps.download).toHaveBeenCalledTimes(1);
@@ -351,7 +351,7 @@ describe('downloadUntilComplete', () => {
       .mockResolvedValueOnce(7200); // now complete
     const deps = makeDeps({ probeDurationSeconds });
 
-    const result = await downloadUntilComplete('https://youtu.be/dQw4w9WgXcQ', deps, CONFIG, () => {});
+    const result = await downloadUntilComplete('https://youtu.be/dQw4w9WgXcQ', deps, CONFIG);
 
     expect(result).toEqual(RAW);
     expect(deps.download).toHaveBeenCalledTimes(2);
@@ -370,7 +370,7 @@ describe('downloadUntilComplete', () => {
       .mockResolvedValueOnce(645); // complete vs fresh M=650; hopeless vs stale M=7200
     const deps = makeDeps({ getInfo, probeDurationSeconds });
 
-    const result = await downloadUntilComplete('https://youtu.be/dQw4w9WgXcQ', deps, CONFIG, () => {});
+    const result = await downloadUntilComplete('https://youtu.be/dQw4w9WgXcQ', deps, CONFIG);
 
     expect(result).toEqual(RAW);
     expect(deps.download).toHaveBeenCalledTimes(2);
@@ -380,7 +380,7 @@ describe('downloadUntilComplete', () => {
     const download = vi.fn().mockRejectedValue(new Error('HTTP error getting url: status: 404 Not Found'));
     const deps = makeDeps({ download, getInfo: vi.fn().mockResolvedValue({}), isRetryable: () => false });
 
-    const err = await downloadUntilComplete('https://cdn.example.com/v.mp4', deps, CONFIG, () => {})
+    const err = await downloadUntilComplete('https://cdn.example.com/v.mp4', deps, CONFIG)
       .catch((e) => e as Error) as Error;
 
     expect(err.message).toContain('404');
@@ -392,7 +392,7 @@ describe('downloadUntilComplete', () => {
     const download = vi.fn().mockRejectedValue(new Error('ERROR: [youtube] x: Video unavailable'));
     const deps = makeDeps({ download });
 
-    const err = await downloadUntilComplete('https://youtu.be/dQw4w9WgXcQ', deps, CONFIG, () => {})
+    const err = await downloadUntilComplete('https://youtu.be/dQw4w9WgXcQ', deps, CONFIG)
       .catch((e) => e as Error) as Error;
 
     expect(err.message).toContain('Video unavailable');
@@ -406,7 +406,7 @@ describe('downloadUntilComplete', () => {
       .mockResolvedValueOnce(RAW);
     const deps = makeDeps({ download });
 
-    const result = await downloadUntilComplete('https://youtu.be/dQw4w9WgXcQ', deps, CONFIG, () => {});
+    const result = await downloadUntilComplete('https://youtu.be/dQw4w9WgXcQ', deps, CONFIG);
 
     expect(result).toEqual(RAW);
     expect(download).toHaveBeenCalledTimes(2);
@@ -427,13 +427,30 @@ describe('downloadUntilComplete', () => {
     const download = vi.fn().mockRejectedValue(new Error(BOT_CHECK));
     const deps = makeDeps({ download, getInfo: vi.fn().mockRejectedValue(new Error(BOT_CHECK)) });
 
-    const err = await downloadUntilComplete('https://youtu.be/dQw4w9WgXcQ', deps, CONFIG, () => {})
+    const err = await downloadUntilComplete('https://youtu.be/dQw4w9WgXcQ', deps, CONFIG)
       .catch((e) => e as Error) as Error;
 
     expect(attemptMinutes(deps)).toEqual([0, 10, 30, 70]);
     expect(download).toHaveBeenCalledTimes(4);
     expect(err.message).toContain('bot check refused requests from our address');
     expect(err.message).not.toContain("hadn't finished processing");
+  });
+
+  it.each([
+    ['refused', { download: vi.fn().mockRejectedValue(new Error(BOT_CHECK)) }],
+    ['partial', { probeDurationSeconds: vi.fn().mockResolvedValue(600) }],
+  ])('fails inside its last download when it gives up, and in no earlier one (%s)', async (_name, overrides) => {
+    const ended: string[] = [];
+    const step: MediaRunStep = (key, work) => work(() => { }).then(
+      result => { ended.push(key); return result; },
+      error => { ended.push(`${key} failed`); throw error; },
+    );
+
+    await expect(downloadUntilComplete('https://youtu.be/dQw4w9WgXcQ', makeDeps(overrides), CONFIG, step)).rejects.toThrow('not downloadable within');
+
+    expect(ended.length).toBeGreaterThan(3);
+    expect(ended.at(-1)).toBe('download failed');
+    expect(ended.filter(e => e.endsWith('failed'))).toHaveLength(1);
   });
 
   it('backs off when only the lookup meets the bot check and the download comes back partial', async () => {
@@ -447,7 +464,7 @@ describe('downloadUntilComplete', () => {
       .mockResolvedValueOnce(7200);
     const deps = makeDeps({ getInfo, probeDurationSeconds });
 
-    const result = await downloadUntilComplete('https://youtu.be/dQw4w9WgXcQ', deps, CONFIG, () => {});
+    const result = await downloadUntilComplete('https://youtu.be/dQw4w9WgXcQ', deps, CONFIG);
 
     expect(result).toEqual(RAW); // a complete download is accepted, bot check or not
     expect(attemptMinutes(deps)).toEqual([0, 3, 13, 33]);
@@ -457,9 +474,9 @@ describe('downloadUntilComplete', () => {
     const download = vi.fn().mockRejectedValue(new Error(BOT_CHECK));
     const deps = makeDeps({ download });
     const cancelled = new Error('cancelled');
-    const onProgress = vi.fn(() => { if (deps.now() >= 5 * 60_000) throw cancelled; });
+    const step: MediaRunStep = (_key, work) => work(() => { if (deps.now() >= 5 * 60_000) throw cancelled; });
 
-    await expect(downloadUntilComplete('https://youtu.be/dQw4w9WgXcQ', deps, CONFIG, onProgress)).rejects.toBe(cancelled);
+    await expect(downloadUntilComplete('https://youtu.be/dQw4w9WgXcQ', deps, CONFIG, step)).rejects.toBe(cancelled);
 
     expect(deps.now()).toBe(6 * 60_000); // the next slice after 5 min, not the full 10
     expect(download).toHaveBeenCalledTimes(1);
@@ -473,7 +490,7 @@ describe('downloadUntilComplete', () => {
       .mockResolvedValueOnce(RAW);
     const deps = makeDeps({ download });
 
-    await downloadUntilComplete('https://youtu.be/dQw4w9WgXcQ', deps, CONFIG, () => {});
+    await downloadUntilComplete('https://youtu.be/dQw4w9WgXcQ', deps, CONFIG);
 
     expect(attemptMinutes(deps)).toEqual([0, 10, 13, 23]);
   });
@@ -485,7 +502,7 @@ describe('downloadUntilComplete', () => {
         .mockResolvedValueOnce({ liveStatus: 'post_live', durationSec: 7200 })
         .mockRejectedValue(new Error(BOT_CHECK));
       const download = vi.fn(() => new Promise<RawVideo>((resolve) => setTimeout(() => resolve(RAW), 30 * 60_000)));
-      const done = downloadUntilComplete('https://youtu.be/dQw4w9WgXcQ', makeDeps({ getInfo, download }), CONFIG, () => {});
+      const done = downloadUntilComplete('https://youtu.be/dQw4w9WgXcQ', makeDeps({ getInfo, download }), CONFIG);
       await vi.advanceTimersByTimeAsync(30 * 60_000);
       await done;
       expect(getInfo).toHaveBeenCalledTimes(2); // the attempt's own lookup and one sample
@@ -496,16 +513,24 @@ describe('downloadUntilComplete', () => {
 
   it('gives up with an informative error after the max wait', async () => {
     const deps = makeDeps({ probeDurationSeconds: vi.fn().mockResolvedValue(600) }); // never completes
-    const onProgress = vi.fn();
+    const steps: string[] = [];
+    const counts: number[] = [];
+    const step: MediaRunStep = (key, work) => {
+      steps.push(key);
+      return work((done, total) => { if (key === 'wait') counts.push(done / total); });
+    };
 
-    const err = await downloadUntilComplete('https://youtu.be/dQw4w9WgXcQ', deps, CONFIG, onProgress)
+    const err = await downloadUntilComplete('https://youtu.be/dQw4w9WgXcQ', deps, CONFIG, step)
       .catch((e) => e as Error) as Error;
 
     expect(err.message).toMatch(/not downloadable within \d+min/);
     expect(err.message).toContain('got 600s of ~7200s'); // the shortfall is surfaced
     expect((deps.download as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(1);
-    // reported the wait to the caller (existing callback mechanism) rather than looking hung
-    expect(onProgress).toHaveBeenCalledWith('waiting-for-vod', expect.any(Number));
+    // The wait is a step of its own between two downloads, and counts up to the maximum wait.
+    expect(steps.slice(0, 3)).toEqual(['download', 'wait', 'download']);
+    expect(counts).toEqual([...counts].sort((a, b) => a - b));
+    expect(counts.at(-1)).toBeGreaterThan(0.5);
+    expect(Math.max(...counts)).toBeLessThanOrEqual(1);
   });
 
   it('accepts the first download when there is no reported duration (non-YouTube source)', async () => {
@@ -515,7 +540,7 @@ describe('downloadUntilComplete', () => {
       probeDurationSeconds: vi.fn().mockResolvedValue(123),
     });
 
-    const result = await downloadUntilComplete('https://cdn.example.com/v.mp4', deps, CONFIG, () => {});
+    const result = await downloadUntilComplete('https://cdn.example.com/v.mp4', deps, CONFIG);
 
     expect(result).toEqual(RAW);
     expect(deps.download).toHaveBeenCalledTimes(1);
@@ -531,7 +556,7 @@ describe('downloadUntilComplete', () => {
   ])('fails at the lookup, before any download, when it says waiting cannot help: %s', async (message) => {
     const deps = makeDeps({ getInfo: vi.fn().mockRejectedValue(new Error(message)) });
 
-    const err = await downloadUntilComplete('https://example.org/page', deps, CONFIG, () => {})
+    const err = await downloadUntilComplete('https://example.org/page', deps, CONFIG)
       .catch((e) => e as Error) as Error;
 
     expect(err.message).toBe(message);
@@ -547,7 +572,7 @@ describe('downloadUntilComplete', () => {
       probeDurationSeconds: vi.fn().mockResolvedValue(600),
     });
 
-    const result = await downloadUntilComplete('https://youtu.be/dQw4w9WgXcQ', deps, CONFIG, () => {});
+    const result = await downloadUntilComplete('https://youtu.be/dQw4w9WgXcQ', deps, CONFIG);
 
     expect(result).toEqual(RAW);
     expect(deps.download).toHaveBeenCalledTimes(1);
@@ -568,7 +593,7 @@ describe('downloadUntilComplete', () => {
       .mockResolvedValueOnce(7200); // attempt 3: complete
     const deps = makeDeps({ getInfo, probeDurationSeconds });
 
-    const result = await downloadUntilComplete('https://youtu.be/dQw4w9WgXcQ', deps, CONFIG, () => {});
+    const result = await downloadUntilComplete('https://youtu.be/dQw4w9WgXcQ', deps, CONFIG);
 
     expect(result).toEqual(RAW);
     expect(deps.download).toHaveBeenCalledTimes(3); // attempt 2 was rejected, not accepted
@@ -580,7 +605,7 @@ describe('downloadUntilComplete', () => {
       probeDurationSeconds: vi.fn().mockResolvedValue(900), // 100s short, below the 120s floor
     });
 
-    const result = await downloadUntilComplete('https://youtu.be/dQw4w9WgXcQ', deps, CONFIG, () => {});
+    const result = await downloadUntilComplete('https://youtu.be/dQw4w9WgXcQ', deps, CONFIG);
 
     expect(deps.download).toHaveBeenCalledTimes(1);
     expect(result).toEqual(RAW);
@@ -597,7 +622,7 @@ describe('downloadUntilComplete', () => {
       .mockResolvedValueOnce(7200); // attempt 2: complete
     const deps = makeDeps({ download, dropCachedMedia, probeDurationSeconds });
 
-    await downloadUntilComplete('https://youtu.be/dQw4w9WgXcQ', deps, CONFIG, () => {});
+    await downloadUntilComplete('https://youtu.be/dQw4w9WgXcQ', deps, CONFIG);
 
     expect(order).toEqual(['download', 'drop', 'download']);
   });
@@ -618,7 +643,7 @@ describe('downloadUntilComplete', () => {
       const download = vi.fn(() => new Promise<RawVideo>((resolve) => { finishDownload = resolve; }));
       const deps = makeDeps({ download, getInfo });
 
-      const result = downloadUntilComplete('https://youtu.be/dQw4w9WgXcQ', deps, CONFIG, () => {});
+      const result = downloadUntilComplete('https://youtu.be/dQw4w9WgXcQ', deps, CONFIG);
       await vi.advanceTimersByTimeAsync(0);                      // attempt-start getInfo, download begins
       await vi.advanceTimersByTimeAsync(CONFIG.pollIntervalMs);  // 1st mid-download sample
       await vi.advanceTimersByTimeAsync(CONFIG.pollIntervalMs);  // 2nd mid-download sample
@@ -646,7 +671,7 @@ describe('downloadUntilComplete', () => {
       const download = vi.fn(() => new Promise<RawVideo>((resolve) => { finishDownload = resolve; }));
       const deps = makeDeps({ download, getInfo, downloadedBytes });
 
-      const result = downloadUntilComplete('https://youtu.be/dQw4w9WgXcQ', deps, CONFIG, () => {});
+      const result = downloadUntilComplete('https://youtu.be/dQw4w9WgXcQ', deps, CONFIG);
       await vi.advanceTimersByTimeAsync(0);
       await vi.advanceTimersByTimeAsync(CONFIG.pollIntervalMs); // sample: unchanged → heartbeat
       finishDownload(RAW);
@@ -677,7 +702,7 @@ describe('downloadUntilComplete', () => {
       const download = vi.fn(() => new Promise<RawVideo>((resolve) => { finishDownload = resolve; }));
       const deps = makeDeps({ download, getInfo });
 
-      const result = downloadUntilComplete('https://youtu.be/dQw4w9WgXcQ', deps, CONFIG, () => {});
+      const result = downloadUntilComplete('https://youtu.be/dQw4w9WgXcQ', deps, CONFIG);
       await vi.advanceTimersByTimeAsync(0);
       await vi.advanceTimersByTimeAsync(CONFIG.pollIntervalMs); // sample fails → must be visible
       finishDownload(RAW);
@@ -699,7 +724,7 @@ describe('downloadUntilComplete', () => {
     const deps = makeDeps({ download });
 
     const err = await downloadUntilComplete(
-      'https://www.facebook.com/somepage/videos/985543467438673', deps, CONFIG, () => {})
+      'https://www.facebook.com/somepage/videos/985543467438673', deps, CONFIG)
       .catch((e) => e as Error) as Error;
 
     expect(err.message).toContain('registered users');
@@ -720,7 +745,7 @@ describe('downloadUntilComplete', () => {
     const download = vi.fn().mockRejectedValue(new Error(message));
     const deps = makeDeps({ download });
 
-    const err = await downloadUntilComplete(url, deps, CONFIG, () => {}).catch((e) => e as Error) as Error;
+    const err = await downloadUntilComplete(url, deps, CONFIG).catch((e) => e as Error) as Error;
 
     expect(err.message).toBe(message);
     expect(download).toHaveBeenCalledTimes(1);
@@ -739,7 +764,7 @@ describe('downloadUntilComplete', () => {
     const deps = makeDeps({ download });
 
     const result = await downloadUntilComplete(
-      'https://www.facebook.com/somepage/videos/985543467438673', deps, CONFIG, () => {});
+      'https://www.facebook.com/somepage/videos/985543467438673', deps, CONFIG);
 
     expect(result).toEqual(RAW);
     expect(download).toHaveBeenCalledTimes(3);
@@ -757,7 +782,7 @@ describe('downloadUntilComplete', () => {
         .mockResolvedValueOnce(7200);
       const deps = makeDeps({ getInfo, probeDurationSeconds });
 
-      await downloadUntilComplete('https://youtu.be/dQw4w9WgXcQ', deps, CONFIG, () => {});
+      await downloadUntilComplete('https://youtu.be/dQw4w9WgXcQ', deps, CONFIG);
 
       const logged = logSpy.mock.calls.map((args) => args.join(' ')).join('\n');
       expect(logged).toContain('live_status=post_live');
@@ -864,7 +889,7 @@ process.exit(1);
     vi.stubEnv('FAKE_MODE', 'unsupported');
     const downloadMedia = await loadDownloadMedia();
 
-    const error = await downloadMedia('http://127.0.0.1:1/page.html?token=SECRETTOK', () => { }).catch((e: unknown) => e);
+    const error = await downloadMedia('http://127.0.0.1:1/page.html?token=SECRETTOK').catch((e: unknown) => e);
 
     expect((error as Error).name).toBe('MediaDownloadError');
     const printed = inspect(error);
@@ -879,7 +904,7 @@ process.exit(1);
     vi.spyOn(console, 'warn').mockImplementation(() => { });
     const downloadMedia = await loadDownloadMedia();
 
-    const error = await downloadMedia('https://www.youtube.com/watch?v=dQw4w9WgXcQ', () => { }).catch((e: unknown) => e);
+    const error = await downloadMedia('https://www.youtube.com/watch?v=dQw4w9WgXcQ').catch((e: unknown) => e);
 
     expect(error).toMatchObject({
       name: 'MediaDownloadError',
@@ -907,7 +932,7 @@ process.exit(1);
       const { inspectMedia, downloadMedia } = await import('./downloadYTV.js');
 
       const inspected = await inspectMedia('http://127.0.0.1:9/video');
-      const error = await downloadMedia('http://127.0.0.1:9/video', () => { }).catch((e: unknown) => e);
+      const error = await downloadMedia('http://127.0.0.1:9/video').catch((e: unknown) => e);
 
       expect(inspected).toMatchObject({ supported: false, reason: 'error', message: expect.stringContaining(message) });
       expect((error as Error).name).toBe('MediaDownloadError');
@@ -936,7 +961,7 @@ process.exit(1);
     const { newTaskControl, runWithTaskControl } = await import('../lib/taskControl.js');
     const control = newTaskControl('t');
 
-    const result = runWithTaskControl(control, () => downloadMedia('https://www.youtube.com/watch?v=dQw4w9WgXcQ', () => { })).catch((e: unknown) => e);
+    const result = runWithTaskControl(control, () => downloadMedia('https://www.youtube.com/watch?v=dQw4w9WgXcQ')).catch((e: unknown) => e);
     await vi.waitFor(() => expect(fs.existsSync(started)).toBe(true), { timeout: 10_000, interval: 20 });
     control.cancel.abort();
 
@@ -952,7 +977,7 @@ process.exit(1);
     expect(inspected).toMatchObject({ supported: false, reason: 'login_required', retryable: false, hint });
     expect(inspected.supported === false && inspected.message).toContain('only works when logged-in');
 
-    const error = await downloadMedia('http://127.0.0.1:9/video', () => { }).catch((e: unknown) => e);
+    const error = await downloadMedia('http://127.0.0.1:9/video').catch((e: unknown) => e);
     expect((error as Error).name).toBe('MediaDownloadError');
     expect((error as Error).message).toContain('only works when logged-in');
     expect((error as Error).message).toContain(`(${hint})`);
@@ -963,7 +988,7 @@ process.exit(1);
     vi.spyOn(console, 'warn').mockImplementation(() => { });
     const downloadMedia = await loadDownloadMedia();
 
-    const error = await downloadMedia('http://127.0.0.1:1/page.html?token=SECRETTOK', () => { }).catch((e: unknown) => e);
+    const error = await downloadMedia('http://127.0.0.1:1/page.html?token=SECRETTOK').catch((e: unknown) => e);
 
     expect((error as Error).name).toBe('MediaDownloadError');
     const printed = inspect(error);
@@ -975,7 +1000,7 @@ process.exit(1);
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => { });
     const downloadMedia = await loadDownloadMedia();
 
-    const error = await downloadMedia('https://www.youtube.com/watch?v=dQw4w9WgXcQ&token=SECRETTOK', () => { }).catch((e: unknown) => e);
+    const error = await downloadMedia('https://www.youtube.com/watch?v=dQw4w9WgXcQ&token=SECRETTOK').catch((e: unknown) => e);
 
     expect((error as Error).name).toBe('MediaDownloadError');
     const attempts = warn.mock.calls.map((args) => args.join(' ')).filter((line) => line.includes('[download-complete]') && line.includes('attempt'));
@@ -1021,11 +1046,11 @@ require('fs').writeFileSync(args[args.indexOf('-o') + 1].replace('%(ext)s', 'mp4
 
   it('gives yt-dlp the format, remux, proxy and progress arguments, and reports its progress', async () => {
     vi.spyOn(helpers, 'findFFmpegBinary').mockReturnValue('/opt/ffmpeg');
-    const onProgress = vi.fn();
+    const count = vi.fn();
     const { downloadMedia } = await import('./downloadYTV.js');
     const url = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ';
 
-    await downloadMedia(url, onProgress);
+    await downloadMedia(url, (_key, work) => work(count));
 
     const argv = JSON.parse(fs.readFileSync(path.join(dir, 'argv.json'), 'utf8'));
     expect(argv).toEqual([
@@ -1037,6 +1062,6 @@ require('fs').writeFileSync(args[args.indexOf('-o') + 1].replace('%(ext)s', 'mp4
       '-f', 'bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[height<=1080][ext=mp4]/bestvideo[height<=1080]+bestaudio/best',
       url,
     ]);
-    expect(onProgress).toHaveBeenCalledWith('yt-dlp', 50);
+    expect(count).toHaveBeenCalledWith(50, 100);
   }, 20_000);
 });

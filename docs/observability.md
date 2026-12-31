@@ -21,17 +21,20 @@ At startup the server logs the active sinks, the archive, and whether Langfuse i
 
 ```
 trace: summarize                          ← one per task run, under the run's trace id
-├─ span: Phase 1: Batch Processing
+├─ span: Read transcript
 │   └─ generation: batch-processing
-├─ span: Phase 2: Speaker Contributions
+├─ span: Speaker contributions
 │   ├─ generation: contributions:<subject name>
 │   └─ ... (one per primary subject)
-├─ span: Phase 2.5: Subject Descriptions
+├─ span: Subject descriptions
 │   └─ generation: subject-description:<subject name> (one per discussed primary subject)
-└─ span: Phase 3: Enrichment
+└─ span: Enrichment
     └─ generation: subject-context-search (per subject)
 ```
 
+- Every task has its spans, also one with no LLM call. A step that runs more than once has a span for each run: for the time of a step, add up its spans in each run, and filter by `task_type`, because tasks share step names.
+- A step that fails is marked, also when the task goes on without it: `failed` in the archive and in `runs show`, `$ai_is_error` on PostHog's `$ai_span`, level `ERROR` in Langfuse. A step that a cancel stops is not marked.
+- The duration of a run leaves out its wait in the queue, which is recorded beside it: `queuedMs` in the archive, `queue_wait_seconds` on PostHog's `$ai_trace`, `queueWaitSeconds` in the trace metadata.
 - A run reaches Langfuse once it ends, as a back-dated trace whose id is the run's own trace id (the same in the archive and in PostHog). A run that never ends (the process is killed) is not traced.
 - **Trace input**: a summary of the request (scalar fields and array lengths). **Trace output**: the task result, or a summary of it above 800 KB.
 - **Generations**: the system prompt and the messages (documents shown as `[pdf <hash> <bytes>]`), the output text, model and parameters, token usage and cost. Metadata carries `cacheKey`, `promptHash`, `stopReason`, `batchMode`, `promoted`, `cacheHit` and `replayed`. A failed call, a refusal or a context-window stop included, is marked `ERROR`.
@@ -58,7 +61,7 @@ After a successful production run, each monitored failure-mode check adds a BOOL
 |---|---|
 | `src/lib/TaskManager.ts` | Runs every task inside `runWithTaskTrace()` |
 | `src/lib/ai.ts` | `aiChat()` emits one call record per call; its `label` option names the generation |
-| `src/tasks/*.ts` | `withPhaseSpan('Phase name', () => ...)` groups a phase's calls |
+| `src/tasks/defineTask.ts` | Each step of a task is a span, named by its label, with the step's duration and calls |
 
 ## Commands
 

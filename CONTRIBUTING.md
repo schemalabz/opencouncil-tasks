@@ -31,7 +31,7 @@ STORAGE_PORT=9300 npm run dev
 
 ```
 src/
-├── tasks/*.ts          # Each file exports a Task<Args, Ret>
+├── tasks/*.ts          # Each file exports a task made with defineTask
 ├── tasks/utils/        # Shared pure logic (parsing, formatting, filters)
 ├── lib/                # Service clients (database, APIs, external tools)
 ├── types.ts            # Shared type definitions
@@ -158,6 +158,12 @@ Task documentation lives in `docs/<taskName>.md`. These docs supplement the code
 - Anything already in CLAUDE.md or CONTRIBUTING.md
 
 Rule of thumb: if you could derive it in 30 seconds by reading the source, it doesn't belong in the doc.
+
+## Task steps
+
+A task declares its steps once, with `defineTask` (`src/tasks/defineTask.ts`). The admin page shows the current step, and the duration of each step is recorded with the run. A task that declares no steps does not pass the typecheck.
+
+Put all slow work inside a step, and split where the time or the cause of a failure differs. How to choose, name and count steps, with an example: [the task-creation instructions](./.claude/skills/task-creation/SKILL.md#2-create-task-file-in-srctasks).
 
 ## Code Style
 

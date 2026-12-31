@@ -17,7 +17,7 @@ export type AgendaWarningCode =
     | 'PARTIAL_AGENDA_SECTIONS'
     | 'DUPLICATE_AGENDA_ITEM_INDEX';
 import { formatTopicLabels } from "../lib/promptUtils.js";
-import { Task } from "./pipeline.js";
+import { defineTask, type RunStep } from "./defineTask.js";
 import { generateSubjectUUID, extractMeetingId } from "../utils.js";
 import { logMultiPhaseUsage } from "../lib/usageLogging.js";
 
@@ -67,16 +67,15 @@ export type AgendaExtraction = {
 /** Phases 1 and 2: the document and the model's reading of it, normalized. No enrichment. */
 export const extractAgenda = async (
     request: Omit<ProcessAgendaRequest, 'callbackUrl'>,
-    onProgress: (stage: string, progressPercent: number) => void,
+    step: RunStep<'read' | 'extract'>,
     document?: AgendaDocument
 ): Promise<AgendaExtraction> => {
-    const agenda = document ?? await fetchAgenda(request);
+    const agenda = document ?? await step('read', () => fetchAgenda(request));
 
     console.log('');
     console.log('📝 PHASE 2: Extraction');
-    onProgress("extraction", 0);
 
-    const result = await aiChat<{ meetings: RawAgendaMeeting[]; subjects: Omit<ExtractedSubject, "speakerContributions">[] }>({
+    const result = await step('extract', () => aiChat<{ meetings: RawAgendaMeeting[]; subjects: Omit<ExtractedSubject, "speakerContributions">[] }>({
         model: "claude-opus-4-6",
         label: "agenda-extraction",
         systemPrompt: getSystemPrompt(request.cityLanguage, request.authorityType),
@@ -86,9 +85,7 @@ export const extractAgenda = async (
             type: "json_schema",
             schema: AGENDA_EXTRACTION_SCHEMA
         }
-    });
-
-    onProgress("extraction", 1);
+    }));
 
     const meetings = markBody(result.result.meetings.map(normalizeMeeting), request.administrativeBody);
     const picked = pickMeeting(meetings, { time: request.time });
@@ -147,7 +144,11 @@ const fetchAgenda = async (request: Pick<ProcessAgendaRequest, 'agendaUrl'>): Pr
     return fetchAgendaDocument(request.agendaUrl);
 };
 
-export const processAgenda: Task<ProcessAgendaRequest, ProcessAgendaResult> = async (request, onProgress) => {
+export const processAgenda = defineTask({
+    read: { label: 'Read agenda' },
+    extract: { label: 'Extract subjects' },
+    enrich: { label: 'Enrichment', unit: 'subjects' },
+}, async (request: ProcessAgendaRequest, step): Promise<ProcessAgendaResult> => {
     const meetingId = extractMeetingId(request.callbackUrl);
 
     console.log('═══════════════════════════════════════════════════════════');
@@ -161,7 +162,7 @@ export const processAgenda: Task<ProcessAgendaRequest, ProcessAgendaResult> = as
     console.log(`   • Topic labels: ${request.topicLabels.length}`);
     console.log('───────────────────────────────────────────────────────────');
 
-    const { extracted, meetings, thisMeeting, meetingRecord, warnings, extraction } = await extractAgenda(request, onProgress);
+    const { extracted, meetings, thisMeeting, meetingRecord, warnings, extraction } = await extractAgenda(request, step);
     const locationTextCount = extracted.filter(s => s.locationText).length;
     const meetingsInAgenda = meetings.map((m, i) => ({
         ...m,
@@ -175,13 +176,13 @@ export const processAgenda: Task<ProcessAgendaRequest, ProcessAgendaResult> = as
 
     console.log('');
     console.log('🔍 PHASE 3: Enrichment');
-    onProgress("enrichment", 0);
 
     let enrichmentUsage = NO_USAGE;
     let enrichmentModel: string | undefined;
     let enrichmentBatchMode: boolean | undefined;
-    const enrichmentResults = await Promise.all(
-        extracted.map((s, i) => extractedSubjectToApiSubject(
+    let enriched = 0;
+    const enrichmentResults = await step('enrich', count => Promise.all(
+        extracted.map(s => extractedSubjectToApiSubject(
             s,
             request.cityName,
             request.cityLanguage,
@@ -189,10 +190,10 @@ export const processAgenda: Task<ProcessAgendaRequest, ProcessAgendaResult> = as
             request.date,
             request.authorityType
         ).then(r => {
-            onProgress("enrichment", (i + 1) / extracted.length);
+            count(++enriched, extracted.length);
             return r;
         }))
-    );
+    ));
 
     const subjects = enrichmentResults.map(r => {
         enrichmentUsage = addUsage(enrichmentUsage, r.usage);
@@ -222,7 +223,7 @@ export const processAgenda: Task<ProcessAgendaRequest, ProcessAgendaResult> = as
     console.log('═══════════════════════════════════════════════════════════');
 
     return { subjects, warnings, meetingRecord, meetingsInAgenda };
-};
+});
 
 export const extractedSubjectToApiSubject = async (
     subject: ExtractedSubject,

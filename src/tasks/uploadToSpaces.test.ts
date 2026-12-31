@@ -160,7 +160,7 @@ describe("uploadToSpaces logs", () => {
     it("names the uploaded file, not its URL, and still returns the URL", async () => {
         const log = vi.spyOn(console, "log").mockImplementation(() => {});
 
-        const urls = await uploadToSpaces({ files: [clip], spacesPath: "voiceprints/CITY/PERSON" }, () => {});
+        const urls = await uploadToSpaces({ files: [clip], spacesPath: "voiceprints/CITY/PERSON" });
 
         expect(urls).toEqual([`https://tunnel.example/dev/files/${BUCKET}/voiceprints/CITY/PERSON/clip_v1.mp3`]);
         expect(lines(log)).toContain("Uploaded file clip_v1.mp3");
@@ -173,7 +173,7 @@ describe("uploadToSpaces logs", () => {
         const error = vi.spyOn(console, "error").mockImplementation(() => {});
 
         await expect(
-            uploadToSpaces({ files: [clip], spacesPath: "voiceprints/CITY/PERSON" }, () => {}),
+            uploadToSpaces({ files: [clip], spacesPath: "voiceprints/CITY/PERSON" }),
         ).rejects.toBeTruthy();
 
         const message = error.mock.calls.map((args) => String(args[0])).join("\n");

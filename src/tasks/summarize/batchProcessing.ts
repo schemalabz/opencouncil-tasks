@@ -8,6 +8,7 @@ import { abortableSleep, batchFirstEnabled, getTaskControl, throwIfCancelled } f
 import { AuthorityType, CityLanguage, DiscussionStatus, TopicLabelInfo } from "../../types.js";
 import { IdCompressor, formatTokenCount, generateSubjectUUID } from "../../utils.js";
 import { aiChat, addUsage, NO_USAGE, classifyTransientError, logDiagnostic, type UsageStats } from "../../lib/ai.js";
+import type { Count } from "../defineTask.js";
 import { getBatchProcessingSystemPrompt } from "./prompts.js";
 import {
     CompressedTranscript,
@@ -41,7 +42,7 @@ export async function processBatchesWithState(
         authorityType?: AuthorityType;
     },
     idCompressor: IdCompressor,
-    onProgress: (stage: string, progress: number) => void
+    count: Count
 ): Promise<{
     speakerSegmentSummaries: BatchProcessingResult['segmentSummaries'];
     subjects: SubjectInProgress[];
@@ -68,7 +69,7 @@ export async function processBatchesWithState(
     console.log(`Processing ${batches.length} batches...`);
 
     for (let i = 0; i < batches.length; i++) {
-        onProgress("batch_processing", i / batches.length);
+        count(i, batches.length);
         console.log('');
         console.log(`━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`);
         console.log(`📦 BATCH ${i + 1}/${batches.length}`);

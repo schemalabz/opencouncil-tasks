@@ -138,7 +138,7 @@ export function runFromLangfuseTrace(trace: LangfuseTrace): { state: RunState; o
     const spans = trace.observations
         .filter(o => o.type === 'SPAN' && !o.isRootObservation)
         .sort((a, b) => a.startTime.localeCompare(b.startTime));
-    const phases: PhaseInfo[] = spans.map(o => ({ id: o.id, name: o.name ?? 'span', startedAt: o.startTime, ...(o.endTime && { endedAt: o.endTime }) }));
+    const phases: PhaseInfo[] = spans.map(o => ({ id: o.id, name: o.name ?? 'span', startedAt: o.startTime, ...(o.endTime && { endedAt: o.endTime }), ...(o.level === 'ERROR' && { failed: true as const }) }));
     const phaseNames = new Map(spans.map(o => [o.id, o.name ?? 'span']));
     const generations = trace.observations.filter(o => o.type === 'GENERATION').sort((a, b) => a.startTime.localeCompare(b.startTime));
     const converted = generations.map(o => callFromGeneration(o, traceId, phaseNames));

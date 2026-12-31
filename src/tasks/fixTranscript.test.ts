@@ -180,12 +180,10 @@ describe("fixTranscript", () => {
             events.push("identified");
             return { result: { speakerHints: hints, unlistedSpeakerHints: unlisted }, usage: NO_USAGE };
         });
-        const onProgress = vi.fn();
 
-        const result = await fixTranscript(request, onProgress);
+        const result = await fixTranscript(request, () => {});
 
         expect(events).toEqual(["corrected", "corrected", "identified"]);
-        expect(onProgress.mock.calls.at(-1)).toEqual(["identifying speakers", 0]);
 
         const identified = vi.mocked(identifyTranscriptSpeakers).mock.calls[0][0];
         expect(identified.people).toBe(request.people);

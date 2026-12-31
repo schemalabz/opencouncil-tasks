@@ -5,7 +5,6 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import dotenv from 'dotenv';
-import { Task } from './pipeline.js';
 import mime from 'mime/lite';
 import { isPathStyleStorage } from '../utils.js';
 import { spacesKeyForUrl, spacesUrlForKey } from './utils/spacesUrl.js';
@@ -161,7 +160,7 @@ export async function overwriteSpacesObject(originalUrl: string, localFile: stri
     return originalUrl;
 }
 
-export const uploadToSpaces: Task<UploadFilesArgs, string[]> = async ({ files, spacesPath }, onProgress) => {
+export const uploadToSpaces = async ({ files, spacesPath }: UploadFilesArgs): Promise<string[]> => {
 
     const spacesEndpoint = createSpacesClient();
 
@@ -188,7 +187,6 @@ export const uploadToSpaces: Task<UploadFilesArgs, string[]> = async ({ files, s
         if (reuse) {
             console.log(`File ${fileName} already exists with the same size. Skipping upload.`);
             uploadedUrls.push(finalUrl);
-            onProgress("uploading", ((i + 1) / filesToUpload.length) * 100);
             continue;
         }
         if (fileName !== baseFileName) {
@@ -198,7 +196,6 @@ export const uploadToSpaces: Task<UploadFilesArgs, string[]> = async ({ files, s
             await putPublicFile(spacesEndpoint, bucketName, `${spacesPath}/${fileName}`, file);
             uploadedUrls.push(finalUrl);
             console.log(`Uploaded file ${fileName}`);
-            onProgress("uploading", ((i + 1) / filesToUpload.length) * 100);
         } catch (error) {
             if (isCancellation(error)) throw error;
             console.error(`Error uploading file ${fileName}:`, error);

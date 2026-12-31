@@ -13,6 +13,9 @@ import { abortableSleep, getTaskControl, throwIfCancelled } from './taskControl.
 import { createLogger, structureConsole } from './structuredConsole.js';
 import { getRunState } from './telemetry/context.js';
 import { withPhaseSpan } from './observability.js';
+import { configureSinks } from './telemetry/telemetry.js';
+import type { RunState } from './telemetry/context.js';
+import { defineTask } from '../tasks/defineTask.js';
 
 // serveTask is the funnel every task endpoint goes through, so the callback
 // URL check belongs to it rather than to any one route.
@@ -606,5 +609,54 @@ describe('TaskManager log fields', () => {
         for (const r of lines) {
             expect(r).toMatchObject({ trace_id: traceId, 'task.type': 'summarize', 'task.id': 'b2', meeting: 'chania/m2' });
         }
+    });
+});
+
+describe('the record of a run', () => {
+    const recorded: RunState[] = [];
+    beforeEach(() => {
+        recorded.length = 0;
+        configureSinks([{ name: 'capture', onRunEnd: state => { recorded.push(state); } }]);
+        vi.stubGlobal('fetch', vi.fn(async () => new Response('ok')));
+        vi.spyOn(console, 'error').mockImplementation(() => { });
+    });
+    afterEach(() => { configureSinks(null); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+    const task = defineTask({ read: { label: 'Read' }, write: { label: 'Write' } }, async (input: { fails?: boolean }, step) => {
+        await step('read', () => abortableSleep(40));
+        await step('write', async () => {
+            await abortableSleep(input.fails === undefined ? 40 : 5_000, input.fails ? AbortSignal.timeout(40) : getTaskControl()?.cancel.signal);
+            throwIfCancelled();
+            if (input.fails) throw new Error('disk full');
+        });
+    });
+    const url = (id: string) => `https://opencouncil.gr/api/cities/chania/meetings/m1/taskStatuses/${id}?token=x`;
+    const durations = (state: RunState) => Object.fromEntries(state.phases.map(p => [p.name, Date.parse(p.endedAt!) - Date.parse(p.startedAt)]));
+
+    it.each(['succeeded', 'failed', 'was cancelled'])('holds the duration of each step when it %s', async (end) => {
+        const manager = new TaskManager(1);
+        const { completion } = manager.runTaskWithCallback(task, end === 'succeeded' ? {} : { fails: end === 'failed' }, url('t1'), 'summarize');
+        if (end === 'was cancelled') {
+            await vi.waitFor(() => expect(manager.getTaskUpdates()[0].stage).toContain('Write'), 3_000);
+            manager.cancelTask('t1');
+        }
+        await completion;
+
+        const { Read, Write } = durations(recorded[0]);
+        for (const ms of [Read, Write]) {
+            expect(ms).toBeGreaterThanOrEqual(35);
+            expect(ms).toBeLessThan(3_000);
+        }
+    });
+
+    it('holds how long the task waited in the queue, and zero when it did not', async () => {
+        const manager = new TaskManager(1);
+        const first = manager.runTaskWithCallback(task, {}, url('t1'), 'summarize');
+        const second = manager.runTaskWithCallback(task, {}, url('t2'), 'summarize');
+        await Promise.all([first.completion, second.completion]);
+
+        const waits = Object.fromEntries(recorded.map(({ run }) => [run.taskId, run.queuedMs]));
+        expect(waits.t1).toBe(0);
+        expect(waits.t2).toBeGreaterThanOrEqual(75);
     });
 });

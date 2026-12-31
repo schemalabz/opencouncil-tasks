@@ -88,12 +88,14 @@ describe('processBatchesWithState and importance', () => {
                 returned(e, 'E', 'normal', 'near'),
             ]));
 
+        const count = vi.fn();
         const { subjects } = await processBatchesWithState(
             { transcript: transcript(), existingSubjects: existing, cityName: 'City', date: '2026-10-21', topicLabels: [] },
             ids,
-            () => {},
+            count,
         );
 
+        expect(count.mock.calls).toEqual([[0, 3], [1, 3], [2, 3]]);
         expect(mockAiChat).toHaveBeenCalledTimes(3);
         const importance = Object.fromEntries(subjects.map(s => [s.name, [s.topicImportance, s.proximityImportance]]));
         expect(importance).toEqual({
