@@ -38,3 +38,6 @@ squid.conf
 
 # Signals exported from an opencouncil database copy and the cases built from them: production content, kept on this machine
 .eval-signals/
+
+# Messages of a deploy from GitHub Actions (scripts/deploy.sh)
+/deploy.log*

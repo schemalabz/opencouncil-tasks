@@ -94,8 +94,10 @@ app.get('/health', async (req: express.Request, res: express.Response<HealthResp
     res.status(200).json({
         status: 'healthy',
         timestamp: new Date().toISOString(),
-        environment: process.env.NODE_ENV === 'development' ? 'development' : 'production',
+        // Staging runs without NODE_ENV too, so only its .env can name it.
+        environment: process.env.DEPLOYMENT_ENV || (process.env.NODE_ENV === 'development' ? 'development' : 'production'),
         version: fs.existsSync('VERSION') ? fs.readFileSync('VERSION', 'utf8').trim() : packageJson.version,
+        ...(process.env.GIT_COMMIT && { commit: process.env.GIT_COMMIT }),
         name: packageJson.name,
         ...(authenticated !== undefined && { authenticated }),
         services

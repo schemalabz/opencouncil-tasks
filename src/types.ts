@@ -40,6 +40,8 @@ export interface HealthResponse {
     timestamp: string;
     environment: string;
     version: string;
+    /** The deployed commit. Absent when the build did not name one (local runs, previews). */
+    commit?: string;
     name: string;
     authenticated?: boolean;
     services?: {
