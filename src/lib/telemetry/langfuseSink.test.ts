@@ -77,6 +77,17 @@ describe('createLangfuseSink', () => {
         expect([parentOf('first'), parentOf('again')]).toEqual(downloads.map(s => s.spanContext().spanId));
     });
 
+    it('marks the span of the phase that failed as an error', async () => {
+        const failed = state([]);
+        failed.phases = [
+            { id: 'd', name: 'Download', startedAt: '2026-10-01T10:00:01.000Z', endedAt: '2026-10-01T10:00:02.000Z' },
+            { id: 's', name: 'Diarize', startedAt: '2026-10-01T10:00:02.000Z', endedAt: '2026-10-01T10:00:04.000Z', failed: true },
+        ];
+        const spans = await emit(failed, { status: 'error', error: 'no speakers', endedAt: ok.endedAt });
+        const levelOf = (name: string) => spans.find(s => s.name === name)!.attributes[A.OBSERVATION_LEVEL];
+        expect([levelOf('Download'), levelOf('Diarize')]).toEqual([undefined, 'ERROR']);
+    });
+
     it('emits the run back-dated as one trace: root, phase, and a generation per call', async () => {
         const spans = await emit(state([
             call('first', 'Phase 1', '2026-10-01T10:00:02.000Z', '2026-10-01T10:00:03.000Z'),

@@ -215,6 +215,7 @@ export function createPosthogSink(deps: { send?: PosthogSend } = {}): TelemetryS
                     $ai_parent_id: run.traceId,
                     $ai_span_name: phase.name,
                     $ai_latency: seconds(phase.startedAt, endedAt),
+                    $ai_is_error: phase.failed === true,
                 },
             });
         },

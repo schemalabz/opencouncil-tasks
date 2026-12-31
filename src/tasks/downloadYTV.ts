@@ -288,9 +288,10 @@ export async function downloadUntilComplete(
         return { botChecked };
     };
 
-    while (true) {
-        const { complete, botChecked } = await step('download', attemptDownload);
-        if (complete) return complete;
+    /** One attempt: the recording, or the wait before the next attempt. It throws when no time is left for one. */
+    const attemptOrGiveUp = async (count: Count): Promise<{ complete: RawVideo } | { complete?: undefined; waitMs: number }> => {
+        const { complete, botChecked } = await attemptDownload(count);
+        if (complete) return { complete };
 
         console.warn(`[download-complete] ${shownUrl}: attempt ${attempt} at ${elapsedMin()}min — ${lastReason}`);
         // Drop any partial so the next attempt re-downloads instead of reusing it.
@@ -300,26 +301,32 @@ export async function downloadUntilComplete(
         const waitMs = botChecked
             ? Math.max(config.pollIntervalMs, config.botCheckBackoffMs * 2 ** (botChecksInARow - 1))
             : config.pollIntervalMs;
-        if (deps.now() + waitMs >= deadline) break;
+        if (deps.now() + waitMs < deadline) return { waitMs };
+
+        throw new Error(
+            `Livestream VOD not downloadable within ${Math.round(config.maxWaitMs / 60_000)}min ` +
+            `(${attempt} attempts over ${elapsedMin()}min) — ${lastReason}. ` +
+            (botChecksInARow > 0
+                ? `The source's bot check refused requests from our address.`
+                : `The recording likely hadn't finished processing at the source.`),
+        );
+    };
+
+    while (true) {
+        const outcome = await step('download', attemptOrGiveUp);
+        if (outcome.complete) return outcome.complete;
+
         await step('wait', async count => {
             const countWait = () => count(deps.now() - start, config.maxWaitMs);
             countWait();
             // The count throws when the task is cancelled. Slept in slices, a long backoff does not
             // keep a cancelled task's worker slot and media cache lock.
-            for (let left = waitMs; left > 0; left -= config.pollIntervalMs) {
+            for (let left = outcome.waitMs; left > 0; left -= config.pollIntervalMs) {
                 await deps.sleep(Math.min(left, config.pollIntervalMs));
                 countWait();
             }
         });
     }
-
-    throw new Error(
-        `Livestream VOD not downloadable within ${Math.round(config.maxWaitMs / 60_000)}min ` +
-        `(${attempt} attempts over ${elapsedMin()}min) — ${lastReason}. ` +
-        (botChecksInARow > 0
-            ? `The source's bot check refused requests from our address.`
-            : `The recording likely hadn't finished processing at the source.`),
-    );
 }
 
 const LOOKUP_TIMEOUT_MS = 60_000;

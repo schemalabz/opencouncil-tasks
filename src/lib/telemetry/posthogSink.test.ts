@@ -83,6 +83,17 @@ describe('createPosthogSink', () => {
         expect(sent.filter(s => s.path === '/batch/').flatMap(s => s.body.batch).map(e => e.event).sort()).toEqual(['$ai_span', '$ai_trace']);
     });
 
+    it('marks the span of the phase that failed as an error', async () => {
+        const { send, events } = spySend();
+        configureSinks([createPosthogSink({ send })!]);
+        await runWithTelemetry(start, async () => {
+            await withPhase('Download', async () => { });
+            await withPhase('Diarize', async () => { throw new Error('no speakers'); });
+        }).catch(() => { });
+        const spans = events().filter(e => e.event === '$ai_span').map(e => [e.properties.$ai_span_name, e.properties.$ai_is_error]);
+        expect(spans).toEqual([['Download', false], ['Diarize', true]]);
+    });
+
     it('puts cost only on generations, split input/output and halved for batch calls', async () => {
         const { send, events } = spySend();
         configureSinks([createPosthogSink({ send })!]);

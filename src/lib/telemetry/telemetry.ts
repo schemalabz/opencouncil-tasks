@@ -100,6 +100,9 @@ export async function withPhase<R>(name: string, fn: () => Promise<R>): Promise<
     state.phases.push(phase);
     try {
         return await runWithRunState({ ...state, phase }, fn);
+    } catch (error) {
+        if (!isCancellation(error)) phase.failed = true;
+        throw error;
     } finally {
         phase.endedAt = new Date().toISOString();
         for (const sink of activeSinks()) {

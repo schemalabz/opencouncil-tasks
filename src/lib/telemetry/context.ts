@@ -38,7 +38,14 @@ export type RunInfo = {
     startedAt: string;
 };
 
-export type PhaseInfo = { id: string; name: string; startedAt: string; endedAt?: string };
+export type PhaseInfo = {
+    id: string;
+    name: string;
+    startedAt: string;
+    endedAt?: string;
+    /** Set when the phase threw, also when the run went on without it. A phase that a cancel stopped did not fail. */
+    failed?: true;
+};
 
 export type RunState = {
     run: RunInfo;

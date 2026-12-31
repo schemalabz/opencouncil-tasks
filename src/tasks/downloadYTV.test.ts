@@ -436,6 +436,23 @@ describe('downloadUntilComplete', () => {
     expect(err.message).not.toContain("hadn't finished processing");
   });
 
+  it.each([
+    ['refused', { download: vi.fn().mockRejectedValue(new Error(BOT_CHECK)) }],
+    ['partial', { probeDurationSeconds: vi.fn().mockResolvedValue(600) }],
+  ])('fails inside its last download when it gives up, and in no earlier one (%s)', async (_name, overrides) => {
+    const ended: string[] = [];
+    const step: MediaRunStep = (key, work) => work(() => { }).then(
+      result => { ended.push(key); return result; },
+      error => { ended.push(`${key} failed`); throw error; },
+    );
+
+    await expect(downloadUntilComplete('https://youtu.be/dQw4w9WgXcQ', makeDeps(overrides), CONFIG, step)).rejects.toThrow('not downloadable within');
+
+    expect(ended.length).toBeGreaterThan(3);
+    expect(ended.at(-1)).toBe('download failed');
+    expect(ended.filter(e => e.endsWith('failed'))).toHaveLength(1);
+  });
+
   it('backs off when only the lookup meets the bot check and the download comes back partial', async () => {
     const getInfo = vi.fn()
       .mockResolvedValueOnce({ liveStatus: 'post_live', durationSec: 7200 })

@@ -2,7 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { configureSinks, emitCall, runWithTelemetry, withPhase, onRunEnd } from './telemetry.js';
 import type { TelemetrySink } from './sink.js';
 import type { CallRecord } from '../llm/callRecord.js';
-import { TaskCancelledError } from '../taskControl.js';
+import { newTaskControl, runWithTaskControl, TaskCancelledError } from '../taskControl.js';
+import type { RunState } from './context.js';
 
 const call = (label: string): CallRecord => ({
     v: 1, callId: label, label, cacheKey: 'k', startedAt: 't0', finishedAt: 't1',
@@ -61,6 +62,35 @@ describe('runWithTelemetry', () => {
         configureSinks([sink]);
         await expect(runWithTelemetry(start, async () => { throw new TaskCancelledError(); })).rejects.toBeInstanceOf(TaskCancelledError);
         expect(sink.events.at(-1)).toMatch(/:cancelled:0$/);
+    });
+
+    describe('the mark on a phase that failed', () => {
+        /** Runs `work`, and gives the names of the phases that the record marks. */
+        async function marked(work: () => Promise<unknown>) {
+            let state!: RunState;
+            configureSinks([{ name: 'rec', onRunEnd: s => { state = s; } }]);
+            await runWithTelemetry(start, work).catch(() => { });
+            return state.phases.filter(p => p.failed).map(p => p.name);
+        }
+        const later = (ms: number) => new Promise<void>(resolve => { setTimeout(resolve, ms); });
+        const fail = async () => { throw new Error('no speakers'); };
+
+        it('is on the phase that throws, and not on one that works before it or beside it', async () => {
+            expect(await marked(async () => {
+                await withPhase('Download', async () => { });
+                const upload = withPhase('Upload', () => later(20));
+                try { await withPhase('Diarize', fail); } finally { await upload; }
+            })).toEqual(['Diarize']);
+        });
+
+        it('is on a phase that fails in a run that goes on without it', async () => {
+            expect(await marked(() => withPhase('Enrich', fail).catch(() => { }))).toEqual(['Enrich']);
+        });
+
+        it.each([['TaskCancelledError', new TaskCancelledError()], ['the error of an aborted request', new Error('Request was aborted.')]])('is not on a phase that a cancel stops with %s', async (_name, error) => {
+            const control = newTaskControl('t1');
+            expect(await marked(() => runWithTaskControl(control, () => withPhase('Read', async () => { control.cancel.abort(); throw error; })))).toEqual([]);
+        });
     });
 
     it('abandons a sink whose flush never finishes', async () => {

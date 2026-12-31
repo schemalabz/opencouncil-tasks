@@ -3,6 +3,9 @@ import os from 'os';
 import path from 'path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fsStore } from '../archive/store.js';
+import { createArchiveSink } from '../telemetry/archiveSink.js';
+import { getRunState } from '../telemetry/context.js';
+import { configureSinks, runWithTelemetry, withPhase } from '../telemetry/telemetry.js';
 import { archiveRun, makeCall } from './fixtures.js';
 import { formatUsage, showRun } from './show.js';
 
@@ -52,6 +55,25 @@ describe('showRun', () => {
         expect(out).toMatch(/ {4}reread \| .*\[replayed\]/);
         expect(out).toMatch(/ {4}broken \| .*⚠ APIError: overloaded/);
         expect(out).toMatch(/^loose \| .*\[batch\] \| \$0\.075$/m);
+    });
+
+    it('names the step that failed, and no other', async () => {
+        const store = fsStore(fs.mkdtempSync(path.join(os.tmpdir(), 'runs-show-')));
+        let traceId = '';
+        configureSinks([createArchiveSink(store)]);
+        await runWithTelemetry({ taskId: 'test', taskType: 'transcribe', taskVersion: 1, env: 'staging' }, async () => {
+            traceId = getRunState()!.run.traceId;
+            await withPhase('Download video', async () => { });
+            await withPhase('Identify speakers', async () => { throw new Error('no speakers'); });
+        }).catch(() => { }).finally(() => configureSinks(null));
+
+        const lines: string[] = [];
+        vi.spyOn(console, 'log').mockImplementation((...args) => { lines.push(args.join(' ')); });
+        await showRun(traceId, store);
+        expect(lines.filter(l => l.startsWith('▸'))).toEqual([
+            expect.stringMatching(/^▸ Download video \([\d.]+s\)$/),
+            expect.stringMatching(/^▸ Identify speakers \([\d.]+s\) ⚠ failed$/),
+        ]);
     });
 
     it('fails clearly for an unknown trace id', async () => {

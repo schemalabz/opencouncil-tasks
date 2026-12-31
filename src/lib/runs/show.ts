@@ -75,7 +75,7 @@ export async function showRun(traceId: string, store: ArchiveStore = openArchive
     // Calls name their phase, not a phase instance, so a repeated phase name lists its calls once.
     const printed = new Set<CallRecord>();
     for (const phase of phases) {
-        console.log(`▸ ${phase.name} (${duration(phase.startedAt, phase.endedAt)})`);
+        console.log(`▸ ${phase.name} (${duration(phase.startedAt, phase.endedAt)})${phase.failed ? ' ⚠ failed' : ''}`);
         for (const call of calls.filter(c => c.phase === phase.name && !printed.has(c))) {
             printed.add(call);
             console.log(formatCall(call, '    '));

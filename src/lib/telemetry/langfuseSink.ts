@@ -202,7 +202,7 @@ function emitRun(tracer: Tracer, state: RunState, outcome: RunOutcome, now: () =
 
     const phaseSpans = new Map<string, Span>();
     for (const phase of state.phases) {
-        phaseSpans.set(phase.id, start(phase.name, 'span', {}, phase.startedAt, root.spanContext()));
+        phaseSpans.set(phase.id, start(phase.name, 'span', { ...(phase.failed && { level: 'ERROR' as const }) }, phase.startedAt, root.spanContext()));
     }
     for (const call of state.calls) {
         // A call names its phase, and a phase can run more than once: the call belongs to the last one that had started.
