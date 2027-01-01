@@ -84,6 +84,8 @@ services:
     volumes:
       - ./docker/otelcol/config.yaml:/etc/otelcol/config.yaml:ro
       - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      # The log of the scheduled jobs (docs/scheduled-jobs.md). Empty on staging, which has none.
+      - ./job-logs:/var/log/jobs:ro
       - otelcol:/var/lib/otelcol
     environment:
       COMPOSE_PROJECT_NAME: ${COMPOSE_PROJECT_NAME}

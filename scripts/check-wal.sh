@@ -176,7 +176,6 @@ elif [[ "$PG_URL" =~ ^postgresql[s]?://([^:@]+)@([^:]+):([0-9]+)/([^?]+)(\?.*)? 
     export PGDATABASE="${BASH_REMATCH[4]}"
 else
     echo "Error: PG_URL format not recognized. Expected: postgresql://user[:password]@host:port/database"
-    echo "Got: $PG_URL"
     exit 1
 fi
 

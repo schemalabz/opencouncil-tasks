@@ -41,3 +41,6 @@ squid.conf
 
 # Messages of a deploy from GitHub Actions (scripts/deploy.sh)
 /deploy.log*
+
+# The log and the state of the scheduled jobs (scripts/run-job.sh)
+/job-logs/

@@ -136,7 +136,7 @@ deploy() {
 # As the SSH key of GitHub Actions calls it.
 deploy_with_key() {
     CODE=0
-    OUTPUT=$(SSH_ORIGINAL_COMMAND=$1 scripts/deploy.sh main 2>&1) || CODE=$?
+    OUTPUT=$(SSH_ORIGINAL_COMMAND=$1 scripts/deploy.sh "${BRANCH:-main}" 2>&1) || CODE=$?
 }
 
 # rollback_step1 <answer of /health, or "down"> [<target that the user named>]:
@@ -966,6 +966,91 @@ case_docs_changed_variable() {
     docker exec "$(app_container)" printenv NEW_VARIABLE >/dev/null || fail "the app does not have the variable"
 }
 
+# release <behaviour>: a new commit on main and on production of the remote.
+release() {
+    commit "$1"
+    git -C "$WORK/$NAME/source" push --quiet origin main:production
+}
+
+# Only production has scheduled jobs, and a schedule that is not installed does not fail
+# the deploy. A second run of the same commit tries again, and does not restart the app.
+case_scheduled_jobs() {
+    local repo b c d container not_installed jobs=$WORK/$NAME/host/etc/cron.d/opencouncil-tasks
+    not_installed="::warning::The scheduled jobs of this commit are not installed"
+    repo=$(dirname "$SKILL")/../../..
+    export HOST_ROOT=$WORK/$NAME/host
+    mkdir "$HOST_ROOT"
+    mkdir "$WORK/$NAME/source/ops"
+    cp "$repo"/ops/{crontab,logrotate.conf} "$WORK/$NAME/source/ops/"
+    cp "$repo/scripts/install-jobs.sh" "$WORK/$NAME/source/scripts/"
+    b=$(release ok)
+    deploy_with_key "$b"
+    expect_code 0
+    [[ ! -e $jobs ]] || fail "the deploy of main installed the jobs"
+    deploy_with_key "$b"
+    expect_code 0
+    expect_output "already running"
+    [[ ! -e $jobs && $OUTPUT != *::warning::* ]] || fail "the second run on main did something for the jobs"
+
+    # An old entry stops the install until a person removes it.
+    docker rm -f "$(app_container)" >/dev/null
+    echo "0 * * * * /root/poll-decisions-cron.sh" >"$HOST_ROOT/root-crontab"
+    BRANCH=production deploy_with_key "$b"
+    expect_code 0
+    expect_output "$not_installed"
+    container=$(app_container)
+    BRANCH=production deploy_with_key "$b"
+    expect_code 0
+    expect_output "already running"
+    expect_output "$not_installed"
+    expect_private "/root/poll-decisions-cron.sh"
+    [[ ! -e $jobs ]] || fail "the jobs are installed next to an old entry"
+    rm "$HOST_ROOT/root-crontab"
+    BRANCH=production deploy_with_key "$b"
+    expect_code 0
+    [[ $OUTPUT != *::warning::* ]] || fail "the deploy has a warning"
+    cmp ops/crontab "$jobs" || fail "the second run did not install the jobs"
+    [[ $(app_container) == "$container" ]] || fail "the second run replaced the container"
+
+    # The reader goes away before the install, in each of the two paths.
+    echo "# a new line" >>"$WORK/$NAME/source/ops/crontab"
+    c=$(release ok)
+    { scripts/deploy.sh production "$c" 2>&1 || true; } | sed -u '/Replacing/q' >/dev/null
+    expect_running "$c"
+    cmp ops/crontab "$jobs" || fail "a deploy without its reader did not install the jobs"
+    rm -r "${HOST_ROOT:?}"/{etc,var}
+    { scripts/deploy.sh production "$c" 2>&1 || true; } | true
+    cmp ops/crontab "$jobs" || fail "a second run without its reader did not install the jobs"
+
+    # The checkout has the schedule of another commit than the one that runs.
+    git checkout --quiet --detach "$b"
+    BRANCH=production deploy_with_key "$c"
+    expect_code 0
+    expect_output "::warning::The checkout on the server is at $b"
+    git show "$c:ops/crontab" | cmp - "$jobs" || fail "the deploy installed the jobs of another commit"
+
+    echo "# an edit on the host" >>"$jobs"
+    echo "# one more line" >>"$WORK/$NAME/source/ops/crontab"
+    c=$(release ok)
+    # The second run finds the app of this commit.
+    for _ in 1 2; do
+        BRANCH=production deploy_with_key "$c"
+        expect_code 0
+        expect_running "$c"
+        expect_output "$not_installed"
+        expect_private "# an edit on the host"
+        grep -q "an edit on the host" "$jobs" || fail "the deploy dropped the edit"
+    done
+
+    git -C "$WORK/$NAME/source" rm --quiet -r ops
+    d=$(release ok)
+    for _ in 1 2; do
+        BRANCH=production deploy_with_key "$d"
+        expect_code 0
+        expect_output "::warning::This commit has no scheduled jobs"
+    done
+}
+
 # --- Run --------------------------------------------------------------------
 
 CASES=(deploy busy rollback lost_connection lost_connection_by_hand lost_connection_before_warning private_dollar
@@ -973,7 +1058,8 @@ CASES=(deploy busy rollback lost_connection lost_connection_by_hand lost_connect
     one_off lock_file project_name silent force_same_commit stopped tasks_after_recovery
     rollback_target rollback_needs_no_build rollback_after_stop rollback_no_label
     rollback_after_kill rollback_after_failed_way_back rollback_unfinished_unknown rollback_unfinished_crashed_later
-    rollback_unfinished_with_one_off rollback_record_fails rollback_no_label_kept rollback_no_label_unfinished rollback_after_by_hand rollback_running docs_before_the_script docs_changed_variable)
+    rollback_unfinished_with_one_off rollback_record_fails rollback_no_label_kept rollback_no_label_unfinished rollback_after_by_hand rollback_running docs_before_the_script docs_changed_variable
+    scheduled_jobs)
 (($# == 0)) || CASES=("$@")
 
 failed=0

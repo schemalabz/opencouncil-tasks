@@ -1,0 +1,39 @@
+# The scheduled jobs of the production host. docs/scheduled-jobs.md explains
+# how to add a job, how to switch one off, and how this file gets to the host.
+#
+# scripts/install-jobs.sh installs it as /etc/cron.d/opencouncil-tasks. Do not
+# edit it there: the next deploy then installs nothing and shows a warning.
+#
+# The times are UTC. A job that is off stays here as a comment, with the date and the reason.
+
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+MAILTO=""
+APP_DIR=/root/opencouncil-tasks
+
+# --- Jobs of the opencouncil app: one route of /api/cron each ---
+
+# Match the livestreams to their meetings and start the transcriptions.
+*/15 * * * *  root  cd $APP_DIR && ./scripts/run-job.sh poll-livestreams -- ./scripts/call-cron.sh poll-livestreams
+# Look for new decisions on Diavgeia. Each poll is a paid task.
+0 0,12 * * *  root  cd $APP_DIR && ./scripts/run-job.sh poll-decisions -- ./scripts/call-cron.sh poll-decisions
+# OFF since 2026-11-12: no municipality uses the automatic documents. The app has a
+# switch for each body too, and it is off by default. Switch the job on with the first body.
+# 0 6 * * *   root  cd $APP_DIR && ./scripts/run-job.sh send-documents -- ./scripts/call-cron.sh send-documents
+
+# --- Checks ---
+
+# Did the PGSync daemon crash? The script alerts by itself (exit 11 and 12).
+*/10 * * * *  root  cd $APP_DIR && ./scripts/run-job.sh check-pgsync --reported "11 12" -- ./scripts/check-pgsync.sh
+# How much WAL do the replication slots of the database hold? The script alerts by itself.
+0 */4 * * *   root  cd $APP_DIR && ./scripts/run-job.sh check-wal --limit 300 -- ./scripts/check-wal.sh
+
+# --- Cleanup ---
+
+# Not in this file, and not installed by it: /root/delete_old_data_files.sh, each day at
+# 02:00 UTC. It is still in root's crontab, and its script is only on the host.
+
+# Stopped containers, and images and networks that no container uses, when they were created
+# more than 7 days ago. Also old build cache. It never removes a volume. It keeps the images of
+# the app, for production and staging: scripts/deploy.sh manages them, and /rollback needs them.
+47 6 * * 0    root  cd $APP_DIR && ./scripts/run-job.sh prune-docker --limit 1800 -- ./scripts/prune-docker.sh

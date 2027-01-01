@@ -93,5 +93,8 @@ EXPOSE ${PORT}
 # Use tini as init, entrypoint fixes volume permissions then drops to apify
 ENTRYPOINT ["/usr/bin/tini", "--", "/app/entrypoint.sh"]
 
+# scripts/prune-docker.sh keeps the images with this label.
+LABEL gr.opencouncil.tasks.app=1
+
 # Start the application with Node.js
 CMD ["node", "dist/server.js"]

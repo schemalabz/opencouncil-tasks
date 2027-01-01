@@ -34,6 +34,7 @@ The server supports the following processing tasks:
 - [**PGSync**](docs/pgsync-setup.md) - Real-time change data capture that continuously syncs PostgreSQL to Elasticsearch
 
 ### Operations
+- [**Scheduled jobs**](docs/scheduled-jobs.md) - The jobs that cron runs on the production host, how to change them, and what happens when one fails
 - [**Logs**](docs/logs.md) - How the server, PGSync and Redis logs reach PostHog Logs, and how a log line links to its task run
 
 The [`pipeline`](src/tasks/pipeline.ts) task orchestrates multiple tasks above in sequence, providing a complete end-to-end processing workflow.

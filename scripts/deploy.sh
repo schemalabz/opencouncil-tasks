@@ -256,6 +256,26 @@ remove_images() {
     done
 }
 
+# install_jobs <branch> <commit that runs>: the scheduled jobs of the production host
+# (docs/scheduled-jobs.md) run from this checkout. Each deploy that ends with its commit
+# running calls this, so a new run repairs an install that failed. A failure does not end
+# the deploy: the app already runs.
+install_jobs() {
+    [[ $1 == production ]] || return 0
+    local output checkout failed=false
+    checkout=$(git rev-parse HEAD) || checkout=unknown
+    if [[ $checkout != "$2" ]]; then
+        warn "The checkout on the server is at $checkout, and $2 runs, so no scheduled jobs are installed. On the server, run git checkout --detach $2 in the checkout, and run this deploy again."
+    elif [[ -e ops/crontab ]]; then
+        # Captured, because the script stops when it writes to a lost SSH connection.
+        output=$(scripts/install-jobs.sh 2>&1) || failed=true
+        echo "$output" || true
+        [[ $failed == false ]] || warn "The scheduled jobs of this commit are not installed. On the server, run scripts/install-jobs.sh --check in the checkout. See docs/scheduled-jobs.md."
+    elif [[ -e ${HOST_ROOT:-}/etc/cron.d/opencouncil-tasks ]]; then
+        warn "This commit has no scheduled jobs, so the jobs on the server have lost their scripts. See docs/scheduled-jobs.md, 'Rollback'."
+    fi
+}
+
 # For /rollback. Prints the commits of the container of the app and of the version
 # that it replaced, as "running=" and "previous=". Empty: not there, or not known.
 # "previous" is "unknown" for an image without a commit label.
@@ -326,7 +346,10 @@ main() {
 
     if [[ $commit == "$old_commit" ]]; then
         if [[ $state == healthy ]]; then
+            # As for a restart below: finish, also without the SSH connection.
+            trap '' PIPE HUP
             log "$commit is already running"
+            install_jobs "$branch" "$commit"
             # The deploy that started it did not end.
             if [[ $(image_id "$image:deployed") != "$app_image" ]]; then
                 record_deployed "$image" "$commit"
@@ -401,6 +424,7 @@ main() {
     fi
     log "Deployed $(git describe --tags --always "$commit") ($commit)"
     record_deployed "$image" "$commit"
+    install_jobs "$branch" "$commit"
 
     if [[ -n $old_image ]] && ! git diff --quiet "${old_commit:-$old_checkout}" "$commit" -- docker/pgsync docker/otelcol docker-compose.yml; then
         warn "This deploy restarted only the app, and it changes docker-compose.yml, PGSync or the log collector. See docs/deployment.md, 'Changes that a deploy does not apply'."
