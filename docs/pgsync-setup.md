@@ -272,6 +272,7 @@ The service configuration:
 - Automatically restarts on failure, which hides a crash: see the crash check under [Monitoring](#monitoring-and-maintenance)
 - Stores state in Redis (no filesystem checkpoints)
 - Rotates its log: at most 3 files of 10 MB, the same as the app
+- Writes its status line every 60 seconds: see [Status line](#status-line)
 
 ### Elasticsearch Timeout Issues
 
@@ -319,6 +320,14 @@ docker compose logs --tail=200 pgsync
 # Run the crash check (recommended)
 ./scripts/check-pgsync.sh
 ```
+
+### Status line
+
+The daemon writes one status line every `LOG_INTERVAL` seconds (60 in `docker-compose.yml`, 0.5 by default). At 0.5 seconds these lines fill the 3 log files in about a day, and the errors of an earlier crash are then gone.
+
+The counters count from the start of the daemon: `Db` the change events it accepted, `Elasticsearch` the operations it sent. After a change, wait for the next line before you read them. The interval does not delay the sync: compare the document itself when you need the answer sooner.
+
+The interval also sets how often PGSync writes its current transaction id to Redis, next to the checkpoint. Only a daemon with `PG_HOST_RO` or `PG_PORT_RO` (a read replica) reads that value. We set neither. If you add one of them, lower `LOG_INTERVAL` again.
 
 ### Compare the index with the database
 
