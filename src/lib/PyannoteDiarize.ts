@@ -10,6 +10,14 @@ type PyannoteResponse = {
     jobId: string;
     status: string;
 }
+/** The id of a started job. An answer without one fails the task at once: the status of job "undefined" would be polled until the time limit. */
+function startedJobId(kind: string, response: PyannoteResponse | null | undefined): string {
+    const jobId = response?.jobId;
+    if (typeof jobId !== 'string' || jobId === '') {
+        throw new Error(`pyannote answered the start of the ${kind} job without a job id`);
+    }
+    return jobId;
+}
 
 const PYANNOTE_REQUEST_TIMEOUT_MS = 60_000;
 /** The longest message or detail field of a rejection that a PyannoteHttpError shows. */
@@ -231,7 +239,7 @@ export default class PyannoteDiarizer {
             throw new Error(`Failed to start voiceprint generation: ${errorMessage(error)}`, { cause: error });
         }
 
-        const jobId = response.jobId;
+        const jobId = startedJobId('voiceprint', response);
         console.log(`Awaiting voiceprint callback for job ${jobId} (${response.status})`);
 
         const statusCheckInterval = this.pollJobStatus('Voiceprint', jobId);
@@ -340,7 +348,7 @@ export default class PyannoteDiarizer {
             throw new Error(`Failed to start identification job: ${errorMessage(error)}`, { cause: error });
         }
 
-        const jobId = response.jobId;
+        const jobId = startedJobId('identification', response);
         console.log(`Awaiting identification callback for job ${jobId} (${response.status})`);
 
         const statusCheckInterval = this.pollJobStatus('Identification', jobId);
