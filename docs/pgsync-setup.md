@@ -272,6 +272,7 @@ The service configuration:
 - Automatically restarts on failure, which hides a crash: see the crash check under [Monitoring](#monitoring-and-maintenance)
 - Stores state in Redis (no filesystem checkpoints)
 - Rotates its log: at most 3 files of 10 MB, the same as the app
+- Writes its status line every 60 seconds: see [Status line](#status-line)
 
 ### Elasticsearch Timeout Issues
 
@@ -319,6 +320,30 @@ docker compose logs --tail=200 pgsync
 # Run the crash check (recommended)
 ./scripts/check-pgsync.sh
 ```
+
+### Status line
+
+The daemon writes one status line every `LOG_INTERVAL` seconds (60 in `docker-compose.yml`, 0.5 by default). At 0.5 seconds these lines fill the 3 log files in about a day, and the errors of an earlier crash are then gone.
+
+The counters count from the start of the daemon: `Db` the change events it accepted, `Elasticsearch` the operations it sent. After a change, wait for the next line before you read them. The interval does not delay the sync: compare the document itself when you need the answer sooner.
+
+The interval also sets how often PGSync writes its current transaction id to Redis, next to the checkpoint. Only a daemon with `PG_HOST_RO` or `PG_PORT_RO` (a read replica) reads that value. We set neither. If you add one of them, lower `LOG_INTERVAL` again.
+
+### Compare the index with the database
+
+`scripts/pgsync-verify.py` compares each document of an index with the views and tables that PGSync reads. It only reads. Use it after a bootstrap of a local test index, or when a local search result looks wrong. It runs in the PGSync image, which has `psycopg2`:
+
+```bash
+# PG_URL: the local database. ELASTICSEARCH_*: as in the .env.
+docker run --rm -i --network=host --entrypoint python3 \
+  -e PG_URL -e ELASTICSEARCH_URL -e ELASTICSEARCH_API_KEY_ID -e ELASTICSEARCH_API_KEY \
+  -e INDEX=subjects_test \
+  opencouncil/pgsync:7.3.0-columns - < scripts/pgsync-verify.py
+```
+
+It prints one line for each field and ends with 0 when every document matches, or with 1. A field that does not sync live stays a mismatch until the next sync of its subject ("What syncs live" in the opencouncil README).
+
+Use it on local databases only. A run on production needs a database user that can only read, and that user cannot read the search views yet.
 
 ### Crash check
 

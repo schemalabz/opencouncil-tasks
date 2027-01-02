@@ -325,6 +325,8 @@ echo ""
 log_info "Results:"
 
 # Get document count - try _count endpoint first, fall back to search
+# The last bulk writes become visible to _count only after a refresh.
+curl -s -o /dev/null -X POST "$ELASTICSEARCH_URL/$TEST_INDEX/_refresh" -H "$ES_AUTH"
 count_response=$(curl -s "$ELASTICSEARCH_URL/$TEST_INDEX/_count" \
   -H "$ES_AUTH" \
   -H "Content-Type: application/json" 2>/dev/null)

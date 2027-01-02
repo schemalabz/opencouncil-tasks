@@ -64,6 +64,9 @@ services:
       - OPENSEARCH=false
       - ELASTICSEARCH_TIMEOUT=120
       - ELASTICSEARCH_CHUNK_SIZE=50
+      # Seconds between status lines. The default of 0.5 fills the kept log in a day,
+      # and the evidence of a crash goes with it. See docs/pgsync-setup.md, "Status line".
+      - LOG_INTERVAL=60
     command: -d
     depends_on:
       - redis
