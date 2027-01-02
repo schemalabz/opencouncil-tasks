@@ -320,6 +320,22 @@ docker compose logs --tail=200 pgsync
 ./scripts/check-pgsync.sh
 ```
 
+### Compare the index with the database
+
+`scripts/pgsync-verify.py` compares each document of an index with the views and tables that PGSync reads. It only reads. Use it after a bootstrap of a local test index, or when a local search result looks wrong. It runs in the PGSync image, which has `psycopg2`:
+
+```bash
+# PG_URL: the local database. ELASTICSEARCH_*: as in the .env.
+docker run --rm -i --network=host --entrypoint python3 \
+  -e PG_URL -e ELASTICSEARCH_URL -e ELASTICSEARCH_API_KEY_ID -e ELASTICSEARCH_API_KEY \
+  -e INDEX=subjects_test \
+  opencouncil/pgsync:7.3.0-columns - < scripts/pgsync-verify.py
+```
+
+It prints one line for each field and ends with 0 when every document matches, or with 1. A field that does not sync live stays a mismatch until the next sync of its subject ("What syncs live" in the opencouncil README).
+
+Use it on local databases only. A run on production needs a database user that can only read, and that user cannot read the search views yet.
+
 ### Crash check
 
 A crashed daemon is back within seconds, so `docker compose ps` shows it running. `scripts/check-pgsync.sh` compares the container's restart count and start time with its previous run, and scans the log written since then. It posts to `ALERT_WEBHOOK_URL`, the same webhook as the WAL monitor, and exits 12 for a crash or a stopped daemon, 11 for errors in the log, and 3 when it could not send the alert. A restart alert also says when Postgres last started. If the database restarted since the previous run, as it does during DigitalOcean's weekly maintenance window or a failover, the alert title says so. `ops/crontab` runs it every 10 minutes ([Scheduled jobs](scheduled-jobs.md)).
